@@ -51,14 +51,19 @@ export function HelpView() {
       </p>
 
       <h2 id="workspace">Using the workspace</h2>
+      <p>
+        The workspace opens in <b>simple view</b>: your docs, the Project Map, Agents and Trash. You search, open, write
+        and trash docs from one list. <b>Advanced view</b> adds the Overview, Graph, Insights, Repo and Project Docs to
+        the menu, filters on the docs list, and status, freshness and History on a doc. Switch with the <b>Simple / Advanced</b> control at the top of the menu, or in <b>Settings → Appearance</b>. The choice is saved on this device.
+      </p>
       <ul>
-        <li><b>Overview</b>: health of your knowledge base: counts, what needs re-verifying, graph issues, and recent agent activity.</li>
+        <li><b>Overview</b> (advanced view): health of your knowledge base: counts, what needs re-verifying, graph issues, and recent agent activity.</li>
         <li><b>Project Map</b>: read or edit your team's entry-point doc.</li>
         <li><b>Docs</b>: browse, filter, and write docs. Type <code>[[</code> in the editor to link to another doc.</li>
-        <li><b>Graph</b>: see how docs connect; spot orphans and broken links.</li>
+        <li><b>Graph</b> (advanced view): see how docs connect; spot orphans and broken links.</li>
         <li><b>Agents</b>: create API keys and watch what your agents read and write.</li>
-        <li><b>Insights</b>: org-wide coverage, knowledge gaps (searches that found nothing), retrieval hit-rate, agent activity, per-doc usage (most-read vs. never-read), and usefulness (docs agents rated helpful or flagged as noise).</li>
-        <li><b>Repo</b>: connect this team's Git repo (read-only) to see which parts of the codebase have no docs, and which docs have drifted from the code.</li>
+        <li><b>Insights</b> (advanced view): org-wide coverage, knowledge gaps (searches that found nothing), retrieval hit-rate, agent activity, per-doc usage (most-read vs. never-read), and usefulness (docs agents rated helpful or flagged as noise).</li>
+        <li><b>Repo</b> (advanced view): connect this team's Git repo (read-only) to see which parts of the codebase have no docs, and which docs have drifted from the code.</li>
         <li><b>Review</b>: appears when write-back review is on: approve or dismiss the drafts agents wrote before they go live.</li>
         <li><b>Members</b>: invite people and set their roles.</li>
       </ul>

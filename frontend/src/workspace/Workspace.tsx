@@ -5,7 +5,7 @@ import {
   apiRequest, AuditEntry, Folder, MapResponse, Member, Memory, MemoryListItem,
   MemoryType, Org, Team, User, MEMORY_TYPES, MEMORY_TYPE_LABELS, UserTheme } from "../lib/api";
 import { freshness, TYPE_COLOR } from "./shared";
-import { Overview } from "./Overview";
+import { GettingStarted, Overview } from "./Overview";
 import { MemoriesBrowser } from "./MemoriesBrowser";
 import { MemoryDetail } from "./MemoryDetail";
 import { MapView } from "./MapView";
@@ -35,15 +35,18 @@ const DIALOG_META: Record<DialogKind, { title: string; label: string; submit: st
 
 // All glyphs are monochrome text-style; symbols that default to emoji presentation
 // on macOS (☀ ⚙ etc.) carry U+FE0E to force the text glyph and stay visually consistent.
-const NAV: { id: View; label: string; glyph: string }[] = [
-  { id: "overview", label: "Overview", glyph: "▦" },
+// Simple view hides the entries marked advanced. It only hides the way in: every
+// section still opens from a ?view= link in either mode.
+export type ViewMode = "simple" | "advanced";
+const NAV: { id: View; label: string; glyph: string; advanced?: true }[] = [
+  { id: "overview", label: "Overview", glyph: "▦", advanced: true },
   { id: "map", label: "Project Map", glyph: "◇" },
   { id: "memories", label: "Docs", glyph: "▤" },
-  { id: "graph", label: "Graph", glyph: "⬡" },
+  { id: "graph", label: "Graph", glyph: "⬡", advanced: true },
   { id: "agents", label: "Agents", glyph: "⚿" },
-  { id: "insights", label: "Insights", glyph: "◫" },
-  { id: "repo", label: "Repo", glyph: "⎇" },
-  { id: "projectdocs", label: "Project Docs", glyph: "❏" },
+  { id: "insights", label: "Insights", glyph: "◫", advanced: true },
+  { id: "repo", label: "Repo", glyph: "⎇", advanced: true },
+  { id: "projectdocs", label: "Project Docs", glyph: "❏", advanced: true },
   { id: "trash", label: "Trash", glyph: "⌫" }
 ];
 
@@ -81,6 +84,8 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
     if (stored === "light" || stored === "dark") return stored;
     return ui === "editorial" ? "light" : "dark";
   });
+  // Simple or advanced view is a per-device choice, and simple is the default.
+  const [mode, setMode] = useState<ViewMode>(() => (localStorage.getItem("kb-view") === "advanced" ? "advanced" : "simple"));
   const [tourOpen, setTourOpen] = useState(() => !localStorage.getItem("ac-welcomed"));
   const [editId, setEditId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ kind: DialogKind; value: string } | null>(null);
@@ -90,6 +95,7 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
   const newRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => { localStorage.setItem("kb-theme", theme); }, [theme]);
+  useEffect(() => { localStorage.setItem("kb-view", mode); }, [mode]);
 
   function finishTour() { localStorage.setItem("ac-welcomed", "1"); setTourOpen(false); setNavOpen(false); }
 
@@ -316,7 +322,10 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
     return stale + issues;
   }, [memories]);
 
-  const fullBleed = Boolean(selectedId) || view === "graph" || view === "map";
+  // Simple view has no Overview: it opens on the docs. `view` keeps "overview" so that
+  // switching to advanced from there lands on the Overview.
+  const shown: View = mode === "simple" && view === "overview" ? "memories" : view;
+  const fullBleed = Boolean(selectedId) || shown === "graph" || shown === "map";
   const titleByView: Record<View, string> = {
     overview: "Overview", map: "Project Map", memories: "Docs", graph: "Graph", agents: "Agents", insights: "Insights", repo: "Repo", projectdocs: "Project Docs", members: "Members", trash: "Trash", help: "Help & API", settings: "Settings", review: "Review"
   };
@@ -324,14 +333,15 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
   const tourSteps: TourStep[] = [
     { place: "center", title: "Welcome to Cognivio", body: "A quick tour of your team's knowledge base, the place your AI agents read before they act. Takes about a minute." },
     { sel: '[data-tour="switcher"]', place: "right", title: "Org & team", body: "This is where you are. Open it to switch organization or team, or to create a new one. Each team has its own docs, map, and agents." },
-    { sel: '[data-tour="nav-overview"]', place: "right", title: "Overview", body: "The health of your knowledge base at a glance, plus a getting-started checklist." },
+    { sel: '[data-tour="mode"]', place: "right", title: "Simple and advanced view", body: "Simple opens on your docs and keeps only what you need to write them and connect an agent. Advanced adds the Overview, Graph, Insights, Repo and Project Docs. Switch here anytime." },
+    ...(mode === "advanced" ? [{ sel: '[data-tour="nav-overview"]', place: "right" as const, title: "Overview", body: "The health of your knowledge base at a glance, plus a getting-started checklist." }] : []),
     { sel: '[data-tour="nav-map"]', place: "right", title: "Project Map", body: "The entry point your agents read first. It points them to everything else." },
     { sel: '[data-tour="nav-memories"]', place: "right", title: "Docs", body: "Write and browse all your docs, grouped by type: How It Works, Guide, Decision, and more." },
-    { sel: '[data-tour="nav-graph"]', place: "right", title: "Graph", body: "See how your docs connect through [[links]], and spot orphans." },
+    ...(mode === "advanced" ? [{ sel: '[data-tour="nav-graph"]', place: "right" as const, title: "Graph", body: "See how your docs connect through [[links]], and spot orphans." }] : []),
     { sel: '[data-tour="nav-agents"]', place: "right", title: "Agents", body: "Create API keys and watch what your agents are reading and writing." },
     ...(canEdit ? [{ sel: '[data-tour="new-doc"]', place: "bottom" as const, title: "Create a doc", body: "Add a doc anytime: pick its type, then type [[ to link it to others." }] : []),
     { sel: '[data-tour="theme"]', place: "right", title: "Theme", body: "Prefer light mode? Switch the theme here, your choice is remembered." },
-    { place: "center", title: "You're all set 🎉", body: canEdit ? "Start by creating your Project Map, or load example docs from the Overview to see how it fits together." : "Browse the Project Map and Docs to explore your team's knowledge." }
+    { place: "center", title: "You're all set 🎉", body: canEdit ? "Start by creating your Project Map, then write your first doc. The Getting started list shows what is left." : "Browse the Project Map and Docs to explore your team's knowledge." }
   ];
 
   return (
@@ -369,13 +379,26 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
           onNewOrg={createOrg} onNewTeam={createTeam} onRenameOrg={renameOrg} onRenameTeam={renameTeam}
         />
 
+        {/* Both options are always on screen, so the current view and the other one are obvious. */}
+        <div className="settings-segment ws-viewseg" role="group" aria-label="View" data-tour="mode">
+          <button className={mode === "simple" ? "active" : ""} aria-pressed={mode === "simple"} onClick={() => setMode("simple")}>Simple</button>
+          <button className={mode === "advanced" ? "active" : ""} aria-pressed={mode === "advanced"} onClick={() => setMode("advanced")}>Advanced</button>
+        </div>
+
         <div className="ws-navlabel">Knowledge</div>
-        {NAV.map((n) => (
-          <button key={n.id} data-tour={`nav-${n.id}`} className={`ws-navitem${view === n.id && !selectedId ? " active" : ""}`} onClick={() => goView(n.id)}>
+        {/* Simple view opens on the docs, so Docs leads its menu. */}
+        {(mode === "advanced" ? NAV : [...NAV.filter((n) => n.id === "memories"), ...NAV.filter((n) => !n.advanced && n.id !== "memories")]).map((n) => (
+          <button key={n.id} data-tour={`nav-${n.id}`} className={`ws-navitem${shown === n.id && !selectedId ? " active" : ""}`} onClick={() => goView(n.id)}>
             <span className="ico">{n.glyph}</span>{n.label}
             {n.id === "overview" && attentionCount > 0 && <span className="badge">{attentionCount}</span>}
           </button>
         ))}
+        {mode === "simple" && (
+          <button className="ws-navmore" onClick={() => setMode("advanced")}>
+            <span className="ico">+</span>
+            <span>{NAV.filter((n) => n.advanced).length} more in Advanced<small>{NAV.filter((n) => n.advanced).map((n) => n.label).join(", ")}</small></span>
+          </button>
+        )}
         {(currentTeam?.agentWriteReview || pending.length > 0) && (
           <button className={`ws-navitem${view === "review" && !selectedId ? " active" : ""}`} onClick={() => goView("review")}>
             <span className="ico">◔</span>Review
@@ -417,12 +440,12 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
             <button className="ws-btn sm" onClick={closeMemory}>← Back</button>
           ) : (
             <div className="ws-topbar-title">
-              <h1>{titleByView[view]}</h1>
+              <h1>{titleByView[shown]}</h1>
               <span className="sub">{currentTeam ? currentTeam.name : ""}{currentOrg ? ` · ${currentOrg.name}` : ""}</span>
             </div>
           )}
           <div className="right">
-            {view === "memories" && canEdit && !selectedId && <button className="ws-btn sm" onClick={createProject}>+ Project</button>}
+            {view === "memories" && mode === "advanced" && canEdit && !selectedId && <button className="ws-btn sm" onClick={createProject}>+ Project</button>}
             {canEdit && (
               <div className="ws-newmenu" ref={newRef}>
                 <button className="ws-btn primary" data-tour="new-doc" onClick={() => setNewOpen((v) => !v)}>+ New doc</button>
@@ -441,6 +464,12 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
         </header>
 
         {error && <div className="error-banner" style={{ margin: 16 }}>{error}</div>}
+        {mode === "simple" && !selectedId && NAV.some((n) => n.advanced && n.id === shown) && (
+          <div className="ws-modenote">
+            {titleByView[shown]} is part of advanced view, so it is not in the menu.
+            <button className="ws-btn sm" onClick={() => setMode("advanced")}>Switch to advanced view</button>
+          </div>
+        )}
 
         <div className={fullBleed ? "ws-content flush" : "ws-content"} style={fullBleed ? { overflow: "hidden" } : undefined}>
           {!teamId ? (
@@ -448,16 +477,28 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
           ) : selectedId ? (
             <MemoryDetail
               token={token} memoryId={selectedId} memories={memories} folders={folders}
-              canEdit={canEdit} trashMode={false} startInEdit={selectedId === editId}
+              canEdit={canEdit} trashMode={false} mode={mode} startInEdit={selectedId === editId}
               onSaved={onSaved} onOpen={openMemory} onTrash={trashMemory} onRestore={restoreMemory}
               onDelete={deleteForever} onCreateFromTitle={createFromTitle}
             />
-          ) : view === "overview" ? (
+          ) : shown === "overview" ? (
             <Overview loading={loading} memories={memories} activity={activity} hasMap={Boolean(map?.mapMemory)} canEdit={canEdit} onOpen={openMemory} onView={goView} onCreate={createMemory} onLoadExamples={loadExamples} onConnect={() => setConnectOpen(true)} />
           ) : view === "map" ? (
             <MapView map={map} memories={memories} canEdit={canEdit} onOpen={openMemory} onCreateMap={() => createMemory("map")} />
-          ) : view === "memories" ? (
-            <MemoriesBrowser memories={memories} folders={folders} onOpen={openMemory} />
+          ) : shown === "memories" ? (
+            mode === "simple" ? (
+              loading ? <div className="ws-empty" aria-busy="true">Loading…</div> : (
+                <div className="ws-grid" style={{ gap: 22 }}>
+                  <GettingStarted memories={memories} activity={activity} hasMap={Boolean(map?.mapMemory)} canEdit={canEdit} onCreate={createMemory} onConnect={() => setConnectOpen(true)} />
+                  <MemoriesBrowser
+                    simple memories={memories} folders={folders} onOpen={openMemory}
+                    onTrash={canEdit ? trashMemory : undefined}
+                    onCreate={canEdit ? () => createMemory("note") : undefined}
+                    onLoadExamples={canEdit ? loadExamples : undefined}
+                  />
+                </div>
+              )
+            ) : <MemoriesBrowser memories={memories} folders={folders} onOpen={openMemory} />
           ) : view === "graph" ? (
             <GraphView memories={memories} selectedId={selectedId} onSelect={openMemory} />
           ) : view === "agents" ? (
@@ -475,7 +516,7 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
           ) : view === "settings" ? (
             <SettingsView
               token={token} user={user} org={currentOrg} team={currentTeam} canManage={canManage}
-              theme={theme} onTheme={setTheme} onUserUpdated={onUserUpdated}
+              theme={theme} onTheme={setTheme} mode={mode} onMode={setMode} onUserUpdated={onUserUpdated}
               onOrgUpdated={(o) => setOrgs((c) => c.map((x) => (x.id === o.id ? o : x)).sort(byName))}
               onTeamUpdated={(t) => setTeams((c) => c.map((x) => (x.id === t.id ? t : x)).sort(byName))}
               onOpenHelp={() => goView("help")} onSignOut={onLogout}

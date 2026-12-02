@@ -9,6 +9,8 @@ type Props = {
   canManage: boolean;
   theme: "dark" | "light";
   onTheme: (theme: "dark" | "light") => void;
+  mode: "simple" | "advanced";
+  onMode: (mode: "simple" | "advanced") => void;
   onUserUpdated: (user: User) => void;
   onOrgUpdated: (org: Org) => void;
   onTeamUpdated: (team: Team) => void;
@@ -19,13 +21,13 @@ type Props = {
 };
 
 export function SettingsView({
-  token, user, org, team, canManage, theme, onTheme, onUserUpdated, onOrgUpdated, onTeamUpdated, onOpenHelp, onSignOut, docCount, onWiped
+  token, user, org, team, canManage, theme, onTheme, mode, onMode, onUserUpdated, onOrgUpdated, onTeamUpdated, onOpenHelp, onSignOut, docCount, onWiped
 }: Props) {
   return (
     <div className="settings">
       <ProfileSection token={token} user={user} onUserUpdated={onUserUpdated} />
       <PasswordSection token={token} />
-      <AppearanceSection theme={theme} onTheme={onTheme} />
+      <AppearanceSection theme={theme} onTheme={onTheme} mode={mode} onMode={onMode} />
       {team && <TeamKbSection token={token} team={team} canManage={canManage} onTeamUpdated={onTeamUpdated} />}
       {org && <OrganizationSection token={token} org={org} canManage={canManage} onOrgUpdated={onOrgUpdated} />}
       {team && canManage && <DangerZoneSection token={token} team={team} docCount={docCount} onWiped={onWiped} />}
@@ -254,16 +256,27 @@ function PasswordSection({ token }: { token: string }) {
   );
 }
 
-function AppearanceSection({ theme, onTheme }: { theme: "dark" | "light"; onTheme: (t: "dark" | "light") => void }) {
+function AppearanceSection({ theme, onTheme, mode, onMode }: {
+  theme: "dark" | "light"; onTheme: (t: "dark" | "light") => void;
+  mode: "simple" | "advanced"; onMode: (m: "simple" | "advanced") => void;
+}) {
   return (
     <section className="settings-card">
-      <header><h2>Appearance</h2><p>Choose how the workspace looks. Saved on this device.</p></header>
+      <header><h2>Appearance</h2><p>Choose how the workspace looks and how much of it you see. Saved on this device.</p></header>
       <div className="settings-field">
         <label>Theme</label>
         <div className="settings-segment">
           <button className={theme === "dark" ? "active" : ""} onClick={() => onTheme("dark")}>☾ Dark</button>
           <button className={theme === "light" ? "active" : ""} onClick={() => onTheme("light")}>☀ Light</button>
         </div>
+      </div>
+      <div className="settings-field">
+        <label>View</label>
+        <div className="settings-segment">
+          <button className={mode === "simple" ? "active" : ""} onClick={() => onMode("simple")}>Simple</button>
+          <button className={mode === "advanced" ? "active" : ""} onClick={() => onMode("advanced")}>Advanced</button>
+        </div>
+        <p className="settings-hint">Simple opens on your docs. Advanced adds the Overview, Graph, Insights, Repo and Project Docs to the menu, filters on the docs list, and status, freshness and History on a doc.</p>
       </div>
     </section>
   );

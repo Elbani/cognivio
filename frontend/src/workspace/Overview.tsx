@@ -16,23 +16,35 @@ type Props = {
   onConnect: () => void;
 };
 
-export function Overview({ loading, memories, activity, hasMap, canEdit, onOpen, onView, onCreate, onLoadExamples, onConnect }: Props) {
-  const [checklistDismissed, setChecklistDismissed] = useState(
-    () => Boolean(localStorage.getItem("ac-checklist-done"))
+// The three first steps. Shown on the Overview, and on the Docs page in simple view.
+export function GettingStarted({ memories, activity, hasMap, canEdit, onCreate, onConnect }: Pick<Props, "memories" | "activity" | "hasMap" | "canEdit" | "onCreate" | "onConnect">) {
+  const [dismissed, setDismissed] = useState(() => Boolean(localStorage.getItem("ac-checklist-done")));
+  const items = [
+    { key: "map", label: "Create your Project Map", done: hasMap, cta: "Create", act: () => onCreate("map") },
+    { key: "doc", label: "Write your first doc", done: memories.some((m) => m.type !== "map"), cta: "New doc", act: () => onCreate("note") },
+    { key: "agent", label: "Connect an agent", done: activity.length > 0, cta: "Connect", act: onConnect }
+  ];
+  const doneCount = items.filter((i) => i.done).length;
+  if (!canEdit || dismissed || doneCount === items.length) return null;
+  return (
+    <div className="ws-card ac-checklist">
+      <div className="hd">
+        <h3>Getting started</h3>
+        <span className="prog">{doneCount} / {items.length}</span>
+        <button className="x" title="Dismiss" onClick={() => { localStorage.setItem("ac-checklist-done", "1"); setDismissed(true); }}>×</button>
+      </div>
+      {items.map((i) => (
+        <div className={`ac-citem${i.done ? " done" : ""}`} key={i.key}>
+          <span className={`ac-check${i.done ? " done" : ""}`}>{i.done ? "✓" : ""}</span>
+          <span className="lbl">{i.label}</span>
+          {!i.done && <button className="ws-btn sm act" onClick={i.act}>{i.cta}</button>}
+        </div>
+      ))}
+    </div>
   );
+}
 
-  const checklist = useMemo(() => {
-    const items = [
-      { key: "map", label: "Create your Project Map", done: hasMap, cta: "Create", act: () => onCreate("map") },
-      { key: "doc", label: "Write your first doc", done: memories.some((m) => m.type !== "map"), cta: "New doc", act: () => onCreate("note") },
-      { key: "agent", label: "Connect an agent", done: activity.length > 0, cta: "Connect", act: onConnect }
-    ];
-    return { items, doneCount: items.filter((i) => i.done).length };
-  }, [memories, activity, hasMap, onCreate, onView]);
-
-  const showChecklist = canEdit && !checklistDismissed && checklist.doneCount < checklist.items.length;
-  function dismissChecklist() { localStorage.setItem("ac-checklist-done", "1"); setChecklistDismissed(true); }
-
+export function Overview({ loading, memories, activity, hasMap, canEdit, onOpen, onView, onCreate, onLoadExamples, onConnect }: Props) {
   const stats = useMemo(() => {
     const byType: Record<string, number> = {};
     let active = 0, draft = 0, deprecated = 0, stale = 0, agentAuthored = 0;
@@ -91,22 +103,7 @@ export function Overview({ loading, memories, activity, hasMap, canEdit, onOpen,
 
   return (
     <div className="ws-grid" style={{ gap: 22 }}>
-      {showChecklist && (
-        <div className="ws-card ac-checklist">
-          <div className="hd">
-            <h3>Getting started</h3>
-            <span className="prog">{checklist.doneCount} / {checklist.items.length}</span>
-            <button className="x" title="Dismiss" onClick={dismissChecklist}>×</button>
-          </div>
-          {checklist.items.map((i) => (
-            <div className={`ac-citem${i.done ? " done" : ""}`} key={i.key}>
-              <span className={`ac-check${i.done ? " done" : ""}`}>{i.done ? "✓" : ""}</span>
-              <span className="lbl">{i.label}</span>
-              {!i.done && <button className="ws-btn sm act" onClick={i.act}>{i.cta}</button>}
-            </div>
-          ))}
-        </div>
-      )}
+      <GettingStarted memories={memories} activity={activity} hasMap={hasMap} canEdit={canEdit} onCreate={onCreate} onConnect={onConnect} />
 
       {!hasMap && (
         <div className="ws-card" style={{ borderColor: "var(--accent)", background: "var(--accent-soft)" }}>

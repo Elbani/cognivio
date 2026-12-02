@@ -7,9 +7,14 @@ type Props = {
   memories: MemoryListItem[];
   folders: Folder[];
   onOpen: (id: string) => void;
+  // Simple view: search, type chips and the list, with Trash on each row.
+  simple?: boolean;
+  onTrash?: (id: string) => void;
+  onCreate?: () => void;
+  onLoadExamples?: () => void;
 };
 
-export function MemoriesBrowser({ memories, folders, onOpen }: Props) {
+export function MemoriesBrowser({ memories, folders, onOpen, simple, onTrash, onCreate, onLoadExamples }: Props) {
   const [q, setQ] = useState("");
   const [type, setType] = useState<MemoryType | "all">("all");
   const [status, setStatus] = useState<MemoryStatus | "all">("all");
@@ -63,16 +68,41 @@ export function MemoriesBrowser({ memories, folders, onOpen }: Props) {
           {m.source === "agent" && <span className="src-badge">agent</span>}
           {f.stale
             ? <span className="stale-pill" title={`Last verified ${f.label}`}>⚠ stale</span>
-            : <span className="fresh-ok">{f.label}</span>}
+            : !simple && <span className="fresh-ok">{f.label}</span>}
+          {/* The row is a button, so this is a span acting as one, not a nested button.
+              The Project Map has none: agents read it first, so it takes opening it to trash it. */}
+          {simple && onTrash && m.type !== "map" && (
+            <span className="ws-mrow-act" role="button" tabIndex={0} aria-label={`Move ${m.title} to Trash`} title="Move to Trash"
+              onClick={(e) => { e.stopPropagation(); onTrash(m.id); }}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); onTrash(m.id); } }}>
+              Trash
+            </span>
+          )}
         </span>
       </button>
     );
   };
 
+  if (simple && memories.length === 0) {
+    return (
+      <div className="ws-empty">
+        <h2>No docs yet</h2>
+        <p>Docs are what your agents read before they act. Write one, or load a few examples to see how it works.</p>
+        {onCreate && (
+          <p style={{ display: "inline-flex", gap: 8 }}>
+            <button className="ws-btn primary" onClick={onCreate}>Write a doc</button>
+            {onLoadExamples && <button className="ws-btn" onClick={onLoadExamples}>Load example docs</button>}
+          </p>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div>
       <div className="ws-filters">
         <span className="ws-search"><input placeholder="Search docs…" value={q} onChange={(e) => setQ(e.target.value)} /></span>
+        {!simple && <>
         <select className="ws-select" value={status} onChange={(e) => setStatus(e.target.value as MemoryStatus | "all")}>
           <option value="all">Any status</option>
           <option value="active">Active</option>
@@ -93,6 +123,7 @@ export function MemoriesBrowser({ memories, folders, onOpen }: Props) {
           ⚠ Stale{staleCount > 0 ? ` · ${staleCount}` : ""}
         </button>
         <button className={`ws-btn sm${group ? " primary" : ""}`} onClick={() => setGroup((g) => !g)}>Group by type</button>
+        </>}
       </div>
 
       <div className="ws-typechips">

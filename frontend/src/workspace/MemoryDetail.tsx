@@ -24,6 +24,8 @@ type Props = {
   folders: Folder[];
   canEdit: boolean;
   trashMode: boolean;
+  // Simple view leaves out status, freshness, provenance and History.
+  mode: "simple" | "advanced";
   onSaved: (m: Memory) => void;
   onOpen: (id: string) => void;
   onTrash: (id: string) => void;
@@ -39,6 +41,7 @@ function splitTags(v: string) {
 
 export function MemoryDetail(props: Props) {
   const { token, memoryId, memories, folders, canEdit, trashMode, startInEdit } = props;
+  const advanced = props.mode === "advanced";
   const [memory, setMemory] = useState<Memory | null>(null);
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
@@ -168,7 +171,7 @@ export function MemoryDetail(props: Props) {
                 {canEdit && memory.status === "draft" && memory.source === "agent" && (
                   <button className="ws-btn sm primary" onClick={approve}>Approve</button>
                 )}
-                <button className="ws-btn sm" onClick={() => setHistoryOpen(true)}>History</button>
+                {advanced && <button className="ws-btn sm" onClick={() => setHistoryOpen(true)}>History</button>}
                 {canEdit && <button className="ws-btn sm danger" onClick={() => props.onTrash(memory.id)}>Trash</button>}
               </>
             )}
@@ -234,12 +237,16 @@ export function MemoryDetail(props: Props) {
           {MEMORY_TYPES.map((t) => <option key={t} value={t}>{MEMORY_TYPE_LABELS[t]}</option>)}
         </select>
 
-        <h4>Status</h4>
-        <select className="ws-select" value={memory.status} disabled={readOnly} onChange={(e) => patch({ status: e.target.value as MemoryStatus })}>
-          <option value="active">Active</option>
-          <option value="draft">Draft</option>
-          <option value="deprecated">Deprecated</option>
-        </select>
+        {advanced && (
+          <>
+            <h4>Status</h4>
+            <select className="ws-select" value={memory.status} disabled={readOnly} onChange={(e) => patch({ status: e.target.value as MemoryStatus })}>
+              <option value="active">Active</option>
+              <option value="draft">Draft</option>
+              <option value="deprecated">Deprecated</option>
+            </select>
+          </>
+        )}
 
         <h4>Project</h4>
         <select className="ws-select" value={memory.folderId ?? ""} disabled={readOnly} onChange={(e) => patch({ folderId: e.target.value || null })}>
@@ -247,11 +254,15 @@ export function MemoryDetail(props: Props) {
           {folders.map((fl) => <option key={fl.id} value={fl.id}>{fl.name}</option>)}
         </select>
 
-        <h4>Freshness</h4>
-        <div className="ws-meta-row">
-          <span className={f.stale ? "fresh-stale" : "fresh-ok"}>{f.label}</span>
-          {!readOnly && <button className="ws-btn sm" onClick={verify}>Verify now</button>}
-        </div>
+        {advanced && (
+          <>
+            <h4>Freshness</h4>
+            <div className="ws-meta-row">
+              <span className={f.stale ? "fresh-stale" : "fresh-ok"}>{f.label}</span>
+              {!readOnly && <button className="ws-btn sm" onClick={verify}>Verify now</button>}
+            </div>
+          </>
+        )}
 
         <h4>Tags</h4>
         <div className="ws-tagchips">
@@ -294,6 +305,7 @@ export function MemoryDetail(props: Props) {
           </div>
         ))}
 
+        {advanced && <>
         <h4>Provenance</h4>
         <div className="ws-meta-row"><span>Source</span><b>{memory.source}{memory.source === "agent" ? " ✦" : ""}</b></div>
         {(memory.helpfulCount > 0 || memory.notHelpfulCount > 0) && (
@@ -303,6 +315,7 @@ export function MemoryDetail(props: Props) {
         )}
         <div className="ws-meta-row"><span>Created</span><b>{new Date(memory.createdAt).toLocaleDateString()}</b></div>
         <div className="ws-meta-row"><span>Updated</span><b>{new Date(memory.updatedAt).toLocaleDateString()}</b></div>
+        </>}
       </aside>
 
       {historyOpen && (
