@@ -349,7 +349,7 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
   const attentionCount = useMemo(() => {
     const linkedTo = new Set<string>();
     memories.forEach((m) => m.linkedMemoryIds.forEach((id) => linkedTo.add(id)));
-    const stale = memories.filter((m) => freshness(m.lastVerifiedAt).stale).length;
+    const stale = memories.filter((m) => freshness(m).stale).length;
     const issues = memories.filter((m) => m.unresolvedLinks.length > 0 || (m.linkedMemoryIds.length === 0 && !linkedTo.has(m.id))).length;
     return stale + issues;
   }, [memories]);

@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api import activity, admin, agent, apikeys, appearance, auth, folders, insights, maps, memories, orgs, project_docs, repos, sso
 from app.core.config import settings
 from app.core.embeddings import warm as warm_embeddings
+from app.api.repos import BACKGROUND_SYNC, drift_sweep_loop
 from app.db.database import get_db, lifespan as db_lifespan
 from app.mcp_remote import mcp_lifespan, mcp_route
 
@@ -31,10 +32,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Load the embedding model in the background so the first request doesn't pay the
         # (slow) model init/download. No-op when embeddings are disabled/unavailable.
         warm_task = asyncio.create_task(asyncio.to_thread(warm_embeddings))
+        # Re-check docs against their connected repos now and then (see repos.py).
+        sweep_task = asyncio.create_task(drift_sweep_loop(get_db())) if BACKGROUND_SYNC else None
         try:
             yield
         finally:
             warm_task.cancel()
+            if sweep_task is not None:
+                sweep_task.cancel()
 
 
 _docs_kwargs: dict = {}

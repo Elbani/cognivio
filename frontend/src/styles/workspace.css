@@ -135,6 +135,14 @@ button.pj-new:hover { background: var(--accent-soft); color: var(--text); }
 .ws-navmore:hover { background: var(--accent-soft); color: var(--text); }
 .ws-navmore .ico { width: 18px; display: inline-flex; justify-content: center; }
 .ws-navmore small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--text-muted); }
+/* On a doc whose cited code changed: the reason, the files and one button. */
+.ws-reviewnote { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 16px; margin: 0; padding: 12px 18px; border-bottom: 1px solid var(--border); background: rgba(180, 83, 9, .07); font-size: 13px; color: var(--text-secondary); }
+.ws-reviewnote > div { flex: 1 1 320px; min-width: 0; }
+.ws-reviewnote ul { margin: 6px 0; padding-left: 18px; }
+.ws-reviewnote li { overflow-wrap: anywhere; }
+.ws-reviewnote li span { color: var(--text-muted); }
+.ws-reviewnote a { color: inherit; }
+.ws-reviewnote .hint { display: block; color: var(--text-muted); }
 /* Shown in simple view when a link opens a section that only advanced view lists. */
 .ws-modenote { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 16px 16px 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--accent-soft); color: var(--text-secondary); font-size: 13px; }
 

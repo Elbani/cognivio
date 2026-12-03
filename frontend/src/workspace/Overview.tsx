@@ -54,15 +54,15 @@ export function Overview({ loading, memories, activity, hasMap, canEdit, onOpen,
       if (m.status === "active") active++;
       else if (m.status === "draft") draft++;
       else deprecated++;
-      if (freshness(m.lastVerifiedAt).stale) stale++;
+      if (freshness(m).stale) stale++;
       if (m.source === "agent") agentAuthored++;
       for (const id of m.linkedMemoryIds) linkedTo.add(id);
     }
     const orphans = memories.filter((m) => m.linkedMemoryIds.length === 0 && !linkedTo.has(m.id));
     const unresolved = memories.filter((m) => m.unresolvedLinks.length > 0);
     const staleList = memories
-      .filter((m) => freshness(m.lastVerifiedAt).stale)
-      .sort((a, b) => (freshness(b.lastVerifiedAt).days ?? 1e9) - (freshness(a.lastVerifiedAt).days ?? 1e9));
+      .filter((m) => freshness(m).stale)
+      .sort((a, b) => (freshness(b).days ?? 1e9) - (freshness(a).days ?? 1e9));
     return { byType, active, draft, deprecated, stale, agentAuthored, orphans, unresolved, staleList };
   }, [memories]);
 
@@ -128,8 +128,8 @@ export function Overview({ loading, memories, activity, hasMap, canEdit, onOpen,
         </div>
         <div className="ws-card ws-stat" style={{ cursor: "pointer" }} onClick={() => onView("memories")}>
           <div className="n" style={{ color: stats.stale ? "#b45309" : undefined }}>{stats.stale}</div>
-          <div className="l">need re-verifying</div>
-          <div className="sub">not verified in 90+ days</div>
+          <div className="l">need review</div>
+          <div className="sub">cited code changed, or unverified for 6+ months</div>
         </div>
         <div className="ws-card ws-stat">
           <div className="n" style={{ color: (stats.unresolved.length || stats.orphans.length) ? "#b45309" : undefined }}>
@@ -171,7 +171,7 @@ export function Overview({ loading, memories, activity, hasMap, canEdit, onOpen,
             <div className="ws-attn-row" key={m.id} onClick={() => onOpen(m.id)}>
               <span className="ty-dot" style={{ background: TYPE_COLOR[m.type] }} />
               <span className="t">{m.title}</span>
-              <span className="meta fresh-stale">{freshness(m.lastVerifiedAt).label}</span>
+              <span className="meta fresh-stale">{freshness(m).label}</span>
             </div>
           ))}
           {stats.unresolved.slice(0, 3).map((m) => (

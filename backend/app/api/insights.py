@@ -8,6 +8,8 @@ from fastapi import APIRouter, Query
 from app.api.deps import Db, OrgCtx
 from app.models.enums import MemoryType
 
+from app.core.freshness import stale_filter
+
 router = APIRouter(prefix="/api", tags=["insights"])
 
 # A doc is "stale" once it hasn't been verified in this many days (matches the
@@ -95,9 +97,7 @@ async def org_insights(
     teams_with_map = len(
         await db.memories.distinct("teamId", {**active, "type": MemoryType.map.value})
     )
-    stale = await db.memories.count_documents(
-        {**active, "$or": [{"lastVerifiedAt": None}, {"lastVerifiedAt": {"$lt": stale_cutoff}}]}
-    )
+    stale = await db.memories.count_documents({"$and": [active, stale_filter(now)]})
     by_type: dict[str, int] = {}
     async for grp in db.memories.aggregate(
         [{"$match": active}, {"$group": {"_id": "$type", "n": {"$sum": 1}}}]

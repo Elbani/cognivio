@@ -179,6 +179,21 @@ async def mark_helpful(
 
 
 @mcp.tool()
+async def verify_memory(
+    memory_id: str, checked_files: list[str] | None = None, outcome: str = "current", note: str | None = None,
+) -> object:
+    """Settle a doc that prime_context marked `needsReview`, after you have read the code
+    it describes. outcome="current": the doc is still accurate; list the repo files you
+    read in checked_files (every file in the doc's `changedFiles` is required).
+    outcome="deprecated": what it describes no longer exists. If the doc is out of date,
+    do not call this: fix it with write_memory using the same title instead."""
+    return await _post(
+        f"/memories/{memory_id}/verify",
+        {"checkedFiles": checked_files or [], "outcome": outcome, "note": note},
+    )
+
+
+@mcp.tool()
 async def write_memory(
     team_id: str,
     title: str,

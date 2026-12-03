@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from bson import ObjectId
 from fastapi import APIRouter, BackgroundTasks, HTTPException, status
@@ -9,6 +9,7 @@ from pymongo.errors import DuplicateKeyError
 
 from app.api.deps import CurrentVerifiedUser, Db, OrgCtx, TeamCtx, effective_plan, ensure_role, plan_unlocked
 from app.core.config import settings
+from app.core.freshness import stale_filter
 from app.core.email import send_member_added
 from app.db.database import run_atomic
 from app.models.enums import ROLE_RANK, Role
@@ -292,15 +293,12 @@ async def list_teams(ctx: OrgCtx, db: Db) -> list[TeamOut]:
 
 
 # The UI calls a team a "project". This feeds the Projects page: every project of the
-# org with enough numbers to tell them apart. Stale uses the same 90 days as Insights.
-PROJECT_STALE_DAYS = 90
-
+# org with enough numbers to tell them apart. Stale follows app.core.freshness.
 
 @router.get("/orgs/{org_id}/projects", response_model=OrgProjectsOut)
 async def list_projects(ctx: OrgCtx, db: Db) -> OrgProjectsOut:
     teams = [t async for t in db.teams.find({"orgId": ctx.org_id}).sort("name", 1)]
     ids = [t["_id"] for t in teams]
-    cutoff = datetime.now(timezone.utc) - timedelta(days=PROJECT_STALE_DAYS)
     live = {"teamId": {"$in": ids}, "deletedAt": None}
 
     async def per_team(collection, match: dict, value: dict | None = None) -> dict:
@@ -308,9 +306,7 @@ async def list_projects(ctx: OrgCtx, db: Db) -> OrgProjectsOut:
         return {r["_id"]: r["n"] async for r in collection.aggregate([{"$match": match}, {"$group": group}])}
 
     docs = await per_team(db.memories, live)
-    stale = await per_team(
-        db.memories, {**live, "$or": [{"lastVerifiedAt": None}, {"lastVerifiedAt": {"$lt": cutoff}}]}
-    )
+    stale = await per_team(db.memories, {"$and": [live, stale_filter()]})
     folders = await per_team(db.folders, {"teamId": {"$in": ids}})
     last_agent = await per_team(
         db.audit_log, {"orgId": ctx.org_id, "actor": "agent", "teamId": {"$in": ids}}, {"$max": "$at"}

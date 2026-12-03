@@ -256,6 +256,17 @@ export type Memory = {
   notHelpfulCount: number;
   lastVerifiedAt: string | null;
   verifiedBy: string | null;
+  /** "human" or "agent"; for an agent, verifiedByKey is the name of its key. */
+  verifiedVia?: string | null;
+  verifiedByKey?: string | null;
+  /** The server's verdict on whether the doc needs attention. See workspace/shared.ts. */
+  freshness?: {
+    state: "needs_review" | "current" | "aging";
+    stale: boolean;
+    reason: "code_changed" | "age" | null;
+    changedFiles: { file: string; url?: string; changedAt: string }[];
+    evidence: "code" | "age";
+  } | null;
   createdBy: string | null;
   updatedBy: string | null;
   createdAt: string;

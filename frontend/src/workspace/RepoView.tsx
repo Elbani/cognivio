@@ -9,6 +9,8 @@ type RepoStatus = {
   baseUrl?: string | null;
   defaultBranch?: string | null;
   connectedAt?: string;
+  driftSyncedAt?: string | null;
+  driftSyncError?: string | null;
 };
 type Coverage = {
   fileCount: number;
@@ -30,6 +32,21 @@ export function RepoView({ token, teamId, canManage, onOpen }: {
   const [status, setStatus] = useState<RepoStatus | null>(null);
   const [cov, setCov] = useState<Coverage | null>(null);
   const [covLoading, setCovLoading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+
+  // Compare the docs with the repo now, instead of waiting for the background check.
+  async function checkDocs() {
+    setSyncing(true); setError("");
+    try {
+      await apiRequest(`/api/teams/${teamId}/repo/drift-sync`, { method: "POST", token });
+      setStatus(await apiRequest<RepoStatus>(`/api/teams/${teamId}/repo`, { token }));
+      await loadCoverage();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not check the docs");
+    } finally {
+      setSyncing(false);
+    }
+  }
   const [error, setError] = useState("");
 
   // connect form
@@ -118,9 +135,15 @@ export function RepoView({ token, teamId, canManage, onOpen }: {
         <div className="ac-left">
           <strong>{status.provider} · {status.projectPath}</strong>
           <span>branch <code>{status.defaultBranch}</code>{status.connectedAt ? ` · connected ${timeAgo(status.connectedAt)}` : ""}</span>
+          <span>
+            {status.driftSyncError ? `Last doc check failed: ${status.driftSyncError}`
+              : status.driftSyncedAt ? `Docs checked against the repo ${timeAgo(status.driftSyncedAt)}. This runs by itself.`
+              : "Docs have not been checked against the repo yet."}
+          </span>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
           <button className="ws-btn sm" disabled={covLoading} onClick={loadCoverage}>{covLoading ? "Scanning…" : "Refresh"}</button>
+          <button className="ws-btn sm" disabled={syncing} onClick={checkDocs} title="Compare every doc's cited files with the repo now">{syncing ? "Checking…" : "Check docs now"}</button>
           {canManage && <button className="ws-btn sm danger" onClick={disconnect}>Disconnect</button>}
         </div>
       </div>
@@ -129,7 +152,7 @@ export function RepoView({ token, teamId, canManage, onOpen }: {
         This compares your repo against your docs. A file counts as <b>covered</b> when a doc cites its exact path
         (e.g. <code>backend/app/main.py</code>), so this surfaces code agents work in that nobody has written up.
         <b> Drifted docs</b> reference a file whose latest commit is newer than the doc's last <b>Verify</b>, a sign the
-        doc may be out of date. Low coverage is normal: treat the per-directory breakdown as a map of where a doc would
+        doc may be out of date. Cognivio marks those docs as needing review by itself, and asks the next agent that works on that code to check them. Low coverage is normal: treat the per-directory breakdown as a map of where a doc would
         help most, not a score to max out.
       </p>
 

@@ -73,7 +73,7 @@ export function HelpView() {
         are always reversible.
       </p>
       <p>
-        Use <b>Verify</b> on a doc to mark it freshly reviewed; docs not verified in 90 days are flagged as stale.
+        Cognivio keeps track of which docs can be trusted. With a repo connected, it compares the files each doc cites with the repo: a doc is marked <b>needs review</b> when one of those files changed after the doc was verified, and stays current while they are unchanged. The next agent that works on that code is asked to check the doc and either confirm it, update it or retire it. Docs that cite no code are flagged only after six months without a verification. You can always use <b>Verify</b> yourself.
         Switch between light and dark from the bottom of the sidebar, and re-run the guided tour anytime with
         <b> Take the tour</b>.
       </p>
@@ -331,6 +331,7 @@ env = { KB_BASE_URL = "${BASE}", KB_API_KEY = "ak_your_key_here" }`}</code></pre
           <tr><td><code>read_map(team_id)</code></td><td>Project Map + graph (follow-up orientation)</td></tr>
           <tr><td><code>search_memory(team_id, query, type?, tag?, limit?)</code></td><td>Find docs</td></tr>
           <tr><td><code>knowledge_gaps(days?, limit?)</code></td><td>Queries that found nothing: docs worth writing</td></tr>
+          <tr><td><code>verify_memory(memory_id, checked_files?, outcome?)</code></td><td>Settle a doc marked <code>needsReview</code> after reading the code: confirm it is still accurate, or retire it with <code>outcome="deprecated"</code></td></tr>
           <tr><td><code>check_drift(team_id)</code></td><td>Docs whose referenced code changed after they were verified (remote: server-side repo; stdio: your working tree)</td></tr>
           <tr><td><code>plan_project_docs(team_id)</code></td><td>Call first to generate the human-facing developer handbook: recommended outline, existing sections, least-documented areas</td></tr>
           <tr><td><code>write_project_docs(team_id, summary, sections)</code></td><td>Publish the developer handbook as a new version snapshot (separate from the KB; never used in retrieval)</td></tr>

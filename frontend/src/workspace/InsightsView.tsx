@@ -52,7 +52,7 @@ export function InsightsView({ token, orgId, onView, onOpen }: {
         <div className="ws-card ws-stat" style={{ cursor: "pointer" }} onClick={() => onView("memories")}>
           <div className="n" style={{ color: coverage.stale ? "#b45309" : undefined }}>{coverage.stale}</div>
           <div className="l">need re-verifying</div>
-          <div className="sub">not verified in 90+ days</div>
+          <div className="sub">cited code changed, or unverified for 6+ months</div>
         </div>
         <div className="ws-card ws-stat" style={{ cursor: "pointer" }} onClick={() => onView("agents")}>
           <div className="n">{activity.activeKeys}</div>

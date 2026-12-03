@@ -23,7 +23,7 @@ export function MemoriesBrowser({ memories, folders, onOpen, simple, onTrash, on
   const [group, setGroup] = useState(true);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
-  const staleCount = useMemo(() => memories.filter((m) => freshness(m.lastVerifiedAt).stale).length, [memories]);
+  const staleCount = useMemo(() => memories.filter((m) => freshness(m).stale).length, [memories]);
 
   const toggleGroup = (t: string) =>
     setCollapsed((prev) => {
@@ -38,7 +38,7 @@ export function MemoriesBrowser({ memories, folders, onOpen, simple, onTrash, on
       if (type !== "all" && m.type !== type) return false;
       if (status !== "all" && m.status !== status) return false;
       if (project !== "all" && (m.folderId ?? "none") !== project) return false;
-      if (staleOnly && !freshness(m.lastVerifiedAt).stale) return false;
+      if (staleOnly && !freshness(m).stale) return false;
       if (needle && !(m.title.toLowerCase().includes(needle) || m.tags.some((t) => t.includes(needle)))) return false;
       return true;
     });
@@ -55,7 +55,7 @@ export function MemoriesBrowser({ memories, folders, onOpen, simple, onTrash, on
   }, [filtered, group]);
 
   const row = (m: MemoryListItem) => {
-    const f = freshness(m.lastVerifiedAt);
+    const f = freshness(m);
     return (
       <button className="ws-mrow" key={m.id} onClick={() => onOpen(m.id)}>
         <span className="ty-dot" style={{ background: TYPE_COLOR[m.type], width: 11, height: 11 }} title={m.type} />
@@ -67,7 +67,7 @@ export function MemoriesBrowser({ memories, folders, onOpen, simple, onTrash, on
           {m.status !== "active" && <span className={`st-badge st-${m.status}`}>{m.status}</span>}
           {m.source === "agent" && <span className="src-badge">agent</span>}
           {f.stale
-            ? <span className="stale-pill" title={`Last verified ${f.label}`}>⚠ stale</span>
+            ? <span className="stale-pill" title={f.byCode ? `${f.label} since this doc was verified` : `Last ${f.label}`}>⚠ {f.byCode ? "code changed" : "stale"}</span>
             : !simple && <span className="fresh-ok">{f.label}</span>}
           {/* The row is a button, so this is a span acting as one, not a nested button.
               The Project Map has none: agents read it first, so it takes opening it to trash it. */}
@@ -118,7 +118,7 @@ export function MemoriesBrowser({ memories, folders, onOpen, simple, onTrash, on
           className={`ws-btn sm${staleOnly ? " primary" : ""}`}
           onClick={() => setStaleOnly((s) => !s)}
           disabled={staleCount === 0 && !staleOnly}
-          title="Show only docs that need re-verifying"
+          title="Show only docs that need review: cited code changed, or unverified for 6+ months"
         >
           ⚠ Stale{staleCount > 0 ? ` · ${staleCount}` : ""}
         </button>

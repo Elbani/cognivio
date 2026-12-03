@@ -22,7 +22,8 @@ from app.api.memories import (
     snapshot_version,
 )
 from app.api.orgs import team_out
-from app.api.repos import coverage_report
+from app.api.repos import BACKGROUND_SYNC, coverage_report, maybe_sync_team_drift
+from app.core.freshness import freshness_of
 from app.core.embeddings import cosine, embed_and_store, embed_query
 from app.api.project_docs import (
     RECOMMENDED_SECTIONS,
@@ -41,6 +42,7 @@ from app.models.schemas import (
     MemoryFeedback,
     MemoryListResponse,
     MemoryOut,
+    MemoryVerify,
     TeamOut,
     document_id,
 )
@@ -428,6 +430,51 @@ def _recency_boost(mem: dict, now: datetime) -> int:
     return 0
 
 
+@router.post("/memories/{memory_id}/verify", response_model=MemoryOut)
+async def verify_memory(memory_id: str, payload: MemoryVerify, ctx: AgentCtx, db: Db) -> MemoryOut:
+    """An agent confirms a doc after checking it against the code, or retires it.
+
+    Guard against a rubber stamp: when the doc was flagged because cited files changed,
+    the agent has to name every one of those files in `checkedFiles`. The verification
+    is then evidence only until those files change again, the next drift sync re-flags it."""
+    require_scope(ctx, ApiScope.memory_write)
+    memory = await _agent_memory(db, ctx, memory_id)  # enforces org + team scope
+    review = memory.get("review") or {}
+    changed = [c["file"] for c in review.get("changedFiles") or []]
+    checked = {p.strip().lstrip("./") for p in payload.checkedFiles if p.strip()}
+    missing = [f for f in changed if f not in checked]
+    if payload.outcome == "current" and missing:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "Read these changed files and list them in checked_files before verifying this doc.",
+                "missingFiles": missing,
+            },
+        )
+    now = datetime.now(timezone.utc)
+    update: dict = {
+        "lastVerifiedAt": now,
+        "verifiedBy": None,
+        "verifiedVia": "agent",
+        "verifiedByKey": ctx.key.get("name"),
+    }
+    if payload.outcome == "deprecated":
+        update["status"] = MemoryStatus.deprecated.value
+        update["updatedAt"] = now
+    updated = await db.memories.find_one_and_update(
+        {"_id": memory_id, "deletedAt": None},
+        {"$set": update, "$unset": {"review": ""}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    await _audit(
+        db, ctx, "memory.verify", memoryId=memory_id, teamId=memory["teamId"],
+        outcome=payload.outcome, checkedFiles=sorted(checked)[:50], note=payload.note or None,
+    )
+    return memory_out(updated)
+
+
 @router.get("/context")
 async def context_pack(
     ctx: AgentCtx,
@@ -467,6 +514,7 @@ async def context_pack(
         doc_proj = {
             "title": 1, "content": 1, "tags": 1, "type": 1,
             "helpfulCount": 1, "notHelpfulCount": 1, "lastVerifiedAt": 1, "embedding": 1,
+            "teamId": 1, "review": 1, "codeCheckedAt": 1, "codeCitedCount": 1,
             "score": {"$meta": "textScore"},
         }
         text_query = {**query, "type": {"$ne": MemoryType.map.value}, "$text": {"$search": q}}
@@ -506,7 +554,7 @@ async def context_pack(
 
     def _preview(m: dict, s: int) -> dict:
         content = m.get("content") or ""
-        age = _doc_age_days(m, now)
+        fresh = freshness_of(m, now)
         lv = m.get("lastVerifiedAt")
         return {
             "id": document_id(m),
@@ -520,7 +568,11 @@ async def context_pack(
             "helpful": m.get("helpfulCount", 0),
             "notHelpful": m.get("notHelpfulCount", 0),
             "lastVerifiedAt": lv.isoformat() if hasattr(lv, "isoformat") else None,
-            "stale": age is not None and age > _STALE_DAYS,
+            "stale": fresh["stale"],
+            # Present only when the doc should be checked: why, and which cited files
+            # changed since it was verified.
+            **({"needsReview": True, "reviewReason": fresh["reason"],
+                "changedFiles": [c["file"] for c in fresh["changedFiles"]][:5]} if fresh["stale"] else {}),
         }
 
     result: dict = {
@@ -533,10 +585,31 @@ async def context_pack(
             "Orientation map + the most relevant docs as excerpts. Each result has an `id`; "
             "call get_memory(id) to read the full body for the 1-2 docs you actually need to edit. "
             "Results carry freshness/usefulness signals (`stale`, `helpful`); prefer fresh, "
-            "useful docs and re-verify a `stale` one if you rely on it. "
-            "Follow the file/class pointers and [[links]] inside."
+            "useful docs. Follow the file/class pointers and [[links]] inside."
         ),
     }
+    # Docs relevant to this task that should be checked. The agent is about to read the
+    # same code, so this is the cheapest moment to settle them.
+    to_review = [r for r in result["results"] if r.get("needsReview")]
+    if to_review:
+        result["review"] = {
+            "count": len(to_review),
+            "ids": [r["id"] for r in to_review],
+            "instructions": (
+                f"{len(to_review)} of these docs need review (see `needsReview`, `reviewReason` and "
+                "`changedFiles` on each). Do not trust them blindly. When your task is done and you "
+                "have read the code they describe, settle each one: "
+                "(a) still accurate: verify_memory(id, checked_files=[the files you read]); "
+                "(b) out of date: fix it with write_memory using the same title, which also verifies it; "
+                "(c) describes something that no longer exists: verify_memory(id, outcome=\"deprecated\"). "
+                "Skip a doc you did not actually check."
+            ),
+        }
+    # Agent activity is the sign that work is going on: re-check this project's docs
+    # against the repo in the background, at most once per interval.
+    if BACKGROUND_SYNC:
+        for tid in {m.get("teamId") for _, m in top_docs if m.get("teamId")}:
+            await maybe_sync_team_drift(db, tid)
     # Not initialized = there's no Project Map (the entry-point doc). When that's the
     # case, have the agent OFFER to initialize before doing the work, then build on it.
     if not maps_scored:
@@ -628,8 +701,8 @@ async def team_drift(team_id: str, ctx: AgentCtx, db: Db) -> dict:
         "instructions": (
             "For each drifted doc: read the changed file(s) at the given paths, then call "
             "write_memory with the SAME title to update the doc's content to match the new code "
-            "(this updates it in place and re-verifies it). Skip a doc if the change doesn't "
-            "affect what it documents." if drifted else
+            "(this updates it in place and re-verifies it). If the change doesn't affect what the "
+            "doc says, call verify_memory(id, checked_files=[those paths]) so it stops being flagged." if drifted else
             "Nothing has drifted, every doc that cites code is still current."
         ),
     }
@@ -885,12 +958,15 @@ async def create_memory(team_id: str, payload: MemoryCreate, ctx: AgentCtx, db: 
             "source": MemorySource.agent.value,
             "sourceRef": {"keyName": ctx.key.get("name")},
             "lastVerifiedAt": now,
+            "verifiedVia": "agent",
+            "verifiedByKey": ctx.key.get("name"),
             "updatedBy": None,
             "updatedAt": now,
         }
         if payload.folderId is not None:
             update["folderId"] = payload.folderId
-        await db.memories.update_one({"_id": existing["_id"]}, {"$set": update})
+        # Rewriting a doc settles a pending review: the agent has just brought it up to date.
+        await db.memories.update_one({"_id": existing["_id"]}, {"$set": update, "$unset": {"review": ""}})
         await embed_and_store(db, existing["_id"], payload.title.strip(), payload.content, tags)
         await _audit(db, ctx, "memory.update", memoryId=existing["_id"], teamId=team_id)
         fresh = await db.memories.find_one({"_id": existing["_id"]})

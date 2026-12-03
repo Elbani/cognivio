@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import socket
-from datetime import datetime, timezone
+import logging
+import os
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 from bson import ObjectId
@@ -30,6 +32,14 @@ from app.repo_providers import (
     verify_and_default_branch,
     web_file_url,
 )
+
+from app.core.freshness import REASON_CODE_CHANGED, REVIEW_NEEDED
+
+logger = logging.getLogger(__name__)
+
+# Tests call sync_team_drift directly with a faked Git host; they must not start
+# background tasks that reach for the network.
+BACKGROUND_SYNC = os.environ.get("TESTING") != "1"
 
 router = APIRouter(prefix="/api", tags=["repos"])
 
@@ -53,6 +63,9 @@ def _status(repo: dict | None) -> dict:
         "defaultBranch": repo.get("defaultBranch"),
         "connectedAt": repo.get("createdAt"),
         "updatedAt": repo.get("updatedAt"),
+        # When the docs were last compared with the repo, and the error if that failed.
+        "driftSyncedAt": repo.get("driftSyncedAt"),
+        "driftSyncError": repo.get("driftSyncError"),
     }
 
 
@@ -137,6 +150,9 @@ async def connect_repo(payload: RepoConnect, ctx: TeamCtx, db: Db) -> dict:
         doc["_id"] = str(ObjectId())
         doc["createdAt"] = now
         await db.repos.insert_one(doc)
+    # Check the docs against the newly connected repo straight away.
+    if BACKGROUND_SYNC:
+        await maybe_sync_team_drift(db, ctx.team_id, timedelta(0))
     return _status(doc)
 
 
@@ -144,6 +160,14 @@ async def connect_repo(payload: RepoConnect, ctx: TeamCtx, db: Db) -> dict:
 async def disconnect_repo(ctx: TeamCtx, db: Db) -> None:
     ensure_role(ctx.role, Role.admin)
     await db.repos.delete_one({"teamId": ctx.team_id})
+    # Without the repo there is no code evidence, for or against. Docs go back to the age rule.
+    await db.memories.update_many(
+        {"teamId": ctx.team_id},
+        {"$unset": {"codeCheckedAt": "", "codeCitedCount": ""}},
+    )
+    await db.memories.update_many(
+        {"teamId": ctx.team_id, "review.reason": REASON_CODE_CHANGED}, {"$unset": {"review": ""}}
+    )
 
 
 async def coverage_report(db, repo: dict, team_id: str) -> dict:
@@ -191,6 +215,155 @@ async def coverage_report(db, repo: dict, team_id: str) -> dict:
         "defaultBranch": repo.get("defaultBranch"),
         "drifted": drifted,
     }
+
+
+# --- Drift sync: turn the drift check into stored state on each doc ---
+
+# How many cited files one sync asks the Git host about. Docs whose cited files were
+# not all dated get no "current" evidence, so the cap can only make the result weaker,
+# never wrong.
+DRIFT_SYNC_FILE_CAP = 300
+# A project is synced at most this often when agent activity triggers it.
+DRIFT_SYNC_MIN_INTERVAL = timedelta(minutes=30)
+# The background sweep visits every connected project this often.
+DRIFT_SWEEP_INTERVAL = timedelta(hours=6)
+MAX_CHANGED_FILES_STORED = 10
+
+
+async def sync_team_drift(db, repo: dict, team_id: str) -> dict:
+    """Compare every doc's cited files with the repo and store the verdict on the doc:
+    `review` when a cited file changed after the doc was verified, `codeCheckedAt` and
+    `codeCitedCount` when all of them are unchanged. See app.core.freshness for how the
+    fields are read. Raises RepoError when the Git host cannot be reached; nothing is
+    written in that case, so a host outage never clears a flag."""
+    cfg = _cfg(repo)
+    fileset = set(await list_tree(cfg))
+    docs = [
+        d async for d in db.memories.find(
+            {"teamId": team_id, "deletedAt": None},
+            {"content": 1, "lastVerifiedAt": 1, "review": 1},
+        )
+    ]
+    cited_by_doc = {d["_id"]: referenced_files([d.get("content", "")], fileset) for d in docs}
+    all_cited = sorted(set().union(*cited_by_doc.values())) if cited_by_doc else []
+    commit_dates = await last_commit_dates(cfg, all_cited, cap=DRIFT_SYNC_FILE_CAP) if all_cited else {}
+
+    now = datetime.now(timezone.utc)
+    flagged = cleared = current = 0
+    for d in docs:
+        cited = cited_by_doc[d["_id"]]
+        review = d.get("review") or {}
+        was_code_flag = review.get("state") == REVIEW_NEEDED and review.get("reason") == REASON_CODE_CHANGED
+        verified = d.get("lastVerifiedAt")
+        if verified is not None and verified.tzinfo is None:
+            verified = verified.replace(tzinfo=timezone.utc)
+
+        changed = []
+        for path in sorted(cited):
+            cd = commit_dates.get(path)
+            if cd and (verified is None or cd > verified):
+                changed.append({"file": path, "url": web_file_url(cfg, path), "changedAt": cd.isoformat()})
+
+        if changed:
+            changed.sort(key=lambda c: c["changedAt"], reverse=True)
+            await db.memories.update_one(
+                {"_id": d["_id"]},
+                {
+                    "$set": {
+                        "review": {
+                            "state": REVIEW_NEEDED,
+                            "reason": REASON_CODE_CHANGED,
+                            "changedFiles": changed[:MAX_CHANGED_FILES_STORED],
+                            "changedCount": len(changed),
+                            "flaggedAt": review.get("flaggedAt") if was_code_flag else now,
+                        }
+                    },
+                    "$unset": {"codeCheckedAt": "", "codeCitedCount": ""},
+                },
+            )
+            flagged += 1
+            continue
+
+        update: dict = {}
+        if was_code_flag:
+            update["$unset"] = {"review": ""}
+            cleared += 1
+        # Evidence only when every cited file was dated, and none is newer than the doc.
+        if cited and all(path in commit_dates for path in cited):
+            update["$set"] = {"codeCheckedAt": now, "codeCitedCount": len(cited)}
+            current += 1
+        else:
+            update.setdefault("$unset", {}).update({"codeCheckedAt": "", "codeCitedCount": ""})
+        await db.memories.update_one({"_id": d["_id"]}, update)
+
+    await db.repos.update_one({"_id": repo["_id"]}, {"$set": {"driftSyncedAt": now, "driftSyncError": None}})
+    return {"docs": len(docs), "needsReview": flagged, "cleared": cleared, "current": current}
+
+
+async def _sync_quietly(db, repo: dict, team_id: str) -> None:
+    try:
+        await sync_team_drift(db, repo, team_id)
+    except RepoError as e:
+        await db.repos.update_one({"_id": repo["_id"]}, {"$set": {"driftSyncError": str(e)[:300]}})
+    except Exception:  # noqa: BLE001 - a background check must never take the app down
+        logger.exception("Drift sync failed for team %s", team_id)
+
+
+_sync_tasks: set[asyncio.Task] = set()
+
+
+async def maybe_sync_team_drift(db, team_id: str, min_interval: timedelta = DRIFT_SYNC_MIN_INTERVAL) -> bool:
+    """Start a drift sync in the background if this project's last one is older than
+    `min_interval`. Called when an agent primes context, so docs are re-checked while
+    work is going on. Returns True when a sync was started. Claiming the slot is one
+    atomic update, so two requests (or two app instances) do not both start one."""
+    now = datetime.now(timezone.utc)
+    repo = await db.repos.find_one_and_update(
+        {
+            "teamId": team_id,
+            "$or": [
+                {"driftSyncClaimedAt": None},
+                {"driftSyncClaimedAt": {"$exists": False}},
+                {"driftSyncClaimedAt": {"$lt": now - min_interval}},
+            ],
+        },
+        {"$set": {"driftSyncClaimedAt": now}},
+    )
+    if repo is None:
+        return False
+    task = asyncio.create_task(_sync_quietly(db, repo, team_id))
+    _sync_tasks.add(task)
+    task.add_done_callback(_sync_tasks.discard)
+    return True
+
+
+async def drift_sweep_loop(db) -> None:
+    """Background loop started with the app: re-check every connected project now and
+    then, so docs are flagged even when no agent is active in the project."""
+    await asyncio.sleep(60)  # let startup settle first
+    while True:
+        try:
+            team_ids = [r["teamId"] async for r in db.repos.find({}, {"teamId": 1})]
+            for team_id in team_ids:
+                if await maybe_sync_team_drift(db, team_id, DRIFT_SWEEP_INTERVAL):
+                    await asyncio.sleep(5)  # spread the Git host calls out
+        except Exception:  # noqa: BLE001
+            logger.exception("Drift sweep failed")
+        await asyncio.sleep(DRIFT_SWEEP_INTERVAL.total_seconds() / 4)
+
+
+@router.post("/teams/{team_id}/repo/drift-sync")
+async def run_drift_sync(ctx: TeamCtx, db: Db) -> dict:
+    """Run the drift check now and store the result on the docs. The workspace calls it
+    from the "Check now" button; it otherwise runs by itself."""
+    ensure_role(ctx.role, Role.editor)
+    repo = await db.repos.find_one({"teamId": ctx.team_id})
+    if repo is None:
+        raise HTTPException(status_code=404, detail="No repo connected for this project")
+    try:
+        return await sync_team_drift(db, repo, ctx.team_id)
+    except RepoError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
 
 
 @router.get("/teams/{team_id}/repo/coverage")

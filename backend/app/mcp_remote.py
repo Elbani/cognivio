@@ -39,13 +39,14 @@ from app.api.agent import (
     search_memories as _search,
     seed_plan as _seed_plan,
     submit_feedback as _feedback,
+    verify_memory as _verify,
     team_drift as _drift,
     whoami as _whoami,
 )
 from app.api.project_docs import ProjectDocsPublishIn
 from app.db.database import get_db
 from app.models.enums import MemoryType
-from app.models.schemas import MemoryCreate, MemoryFeedback
+from app.models.schemas import MemoryCreate, MemoryFeedback, MemoryVerify
 
 # Per-request auth context, set by the ASGI shim before the tool runs.
 _agent_ctx: ContextVar[AgentContext | None] = ContextVar("mcp_agent_ctx", default=None)
@@ -151,6 +152,19 @@ async def mark_helpful(
     in the low-signal report. Call this after acting on a doc to keep retrieval sharp."""
     payload = MemoryFeedback(helpful=helpful, note=note)
     return _dump(await _feedback(memory_id=memory_id, payload=payload, ctx=_ctx(), db=get_db()))
+
+
+@mcp.tool()
+async def verify_memory(
+    memory_id: str, checked_files: list[str] | None = None, outcome: str = "current", note: str | None = None,
+) -> object:
+    """Settle a doc that prime_context marked `needsReview`, after you have read the code
+    it describes. outcome="current": the doc is still accurate; list the repo files you
+    read in checked_files (every file in the doc's `changedFiles` is required).
+    outcome="deprecated": what it describes no longer exists. If the doc is out of date,
+    do not call this: fix it with write_memory using the same title instead."""
+    payload = MemoryVerify(checkedFiles=checked_files or [], outcome=outcome, note=note)
+    return _dump(await _verify(memory_id=memory_id, payload=payload, ctx=_ctx(), db=get_db()))
 
 
 @mcp.tool()

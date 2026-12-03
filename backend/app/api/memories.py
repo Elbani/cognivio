@@ -21,6 +21,8 @@ from app.models.schemas import (
 from app.core.embeddings import embed_and_store
 from app.utils import extract_wiki_links, normalize_tag, normalize_title
 
+from app.core.freshness import freshness_of
+
 router = APIRouter(prefix="/api", tags=["memories"])
 
 LIST_PROJECTION = {"content": 0}
@@ -53,6 +55,7 @@ def memory_list_item(m: dict) -> MemoryListItem:
         helpfulCount=m.get("helpfulCount", 0),
         notHelpfulCount=m.get("notHelpfulCount", 0),
         lastVerifiedAt=m.get("lastVerifiedAt"),
+        freshness=freshness_of(m),
         createdAt=m["createdAt"],
         updatedAt=m["updatedAt"],
         lastOpenedAt=m.get("lastOpenedAt"),
@@ -79,6 +82,9 @@ def memory_out(m: dict) -> MemoryOut:
         notHelpfulCount=m.get("notHelpfulCount", 0),
         lastVerifiedAt=m.get("lastVerifiedAt"),
         verifiedBy=m.get("verifiedBy"),
+        verifiedVia=m.get("verifiedVia"),
+        verifiedByKey=m.get("verifiedByKey"),
+        freshness=freshness_of(m),
         createdBy=m.get("createdBy"),
         updatedBy=m.get("updatedBy"),
         createdAt=m["createdAt"],
@@ -371,7 +377,9 @@ async def verify_memory(memory_id: str, user: CurrentVerifiedUser, db: Db) -> Me
     now = datetime.now(timezone.utc)
     memory = await db.memories.find_one_and_update(
         {"_id": memory_id, "deletedAt": None},
-        {"$set": {"lastVerifiedAt": now, "verifiedBy": document_id(user)}},
+        # A person's verification settles a pending review, whatever raised it.
+        {"$set": {"lastVerifiedAt": now, "verifiedBy": document_id(user), "verifiedVia": "human", "verifiedByKey": None},
+         "$unset": {"review": ""}},
         return_document=ReturnDocument.AFTER,
     )
     if memory is None:

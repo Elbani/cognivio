@@ -12,7 +12,7 @@ import {
 } from "../editorActions";
 import { useWikiLinkSuggest, WikiLinkDropdown } from "../WikiLinkSuggest";
 import { VersionHistory } from "./VersionHistory";
-import { freshness, TYPE_COLOR } from "./shared";
+import { freshness, TYPE_COLOR, timeAgo } from "./shared";
 
 type Tab = "edit" | "preview";
 type Save = "idle" | "saving" | "saved" | "error";
@@ -131,7 +131,7 @@ export function MemoryDetail(props: Props) {
 
   const backlinks = memories.filter((m) => m.linkedMemoryIds.includes(memory.id) && m.id !== memory.id);
   const outbound = memory.linkedMemoryIds.map((id) => byId.get(id)).filter(Boolean) as MemoryListItem[];
-  const f = freshness(memory.lastVerifiedAt);
+  const f = freshness(memory);
   const tags = splitTags(tagsInput);
 
   return (
@@ -146,8 +146,8 @@ export function MemoryDetail(props: Props) {
               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
               onFocus={(e) => { if (title.startsWith("Untitled ")) e.target.select(); }} />
             {f.stale && (readOnly
-              ? <span className="stale-pill" title={`Last verified ${f.label}`}>⚠ Stale</span>
-              : <button className="stale-pill stale-btn" title={`Last verified ${f.label}, click to mark verified`} onClick={verify}>⚠ Stale · Verify</button>)}
+              ? <span className="stale-pill" title={f.label}>⚠ {f.byCode ? "Needs review" : "Stale"}</span>
+              : <button className="stale-pill stale-btn" title={`${f.label}. Click if the doc is still accurate.`} onClick={verify}>⚠ {f.byCode ? "Needs review" : "Stale"} · Verify</button>)}
             {memory.status === "draft" && memory.source === "agent" && (
               <span className="stale-pill" title="Written by an agent, awaiting approval">⏳ Pending review</span>
             )}
@@ -194,6 +194,29 @@ export function MemoryDetail(props: Props) {
             <span className="md-toolbar-sep" />
             <button title="Link" onClick={() => insertLink(editorRef, content, setContent)}>🔗</button>
             <button title="Divider" onClick={() => insertHr(editorRef, content, setContent)}>―</button>
+          </div>
+        )}
+
+        {/* Why the doc needs review, in both views: the cited files that changed. */}
+        {f.state === "needs_review" && !trashMode && (
+          <div className="ws-reviewnote">
+            <div>
+              <b>This doc may be out of date.</b> {f.changedFiles.length > 0
+                ? <>Code it cites changed after it was last verified:</>
+                : <>It was flagged for review.</>}
+              {f.changedFiles.length > 0 && (
+                <ul>
+                  {f.changedFiles.map((c) => (
+                    <li key={c.file}>
+                      {c.url ? <a href={c.url} target="_blank" rel="noopener noreferrer"><code>{c.file}</code></a> : <code>{c.file}</code>}
+                      <span> changed {timeAgo(c.changedAt)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <span className="hint">An agent working on this code will be asked to check the doc. You can also settle it yourself.</span>
+            </div>
+            {!readOnly && <button className="ws-btn sm" onClick={verify}>Still accurate</button>}
           </div>
         )}
 
@@ -261,6 +284,9 @@ export function MemoryDetail(props: Props) {
               <span className={f.stale ? "fresh-stale" : "fresh-ok"}>{f.label}</span>
               {!readOnly && <button className="ws-btn sm" onClick={verify}>Verify now</button>}
             </div>
+            {memory.lastVerifiedAt && (
+              <div className="ws-meta-row"><span>Last verified</span><b>{timeAgo(memory.lastVerifiedAt)}{memory.verifiedVia === "agent" ? ` by agent ${memory.verifiedByKey ?? ""}` : memory.verifiedVia === "human" ? " by a person" : ""}</b></div>
+            )}
           </>
         )}
 

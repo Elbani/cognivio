@@ -21,7 +21,7 @@ export const TYPE_GLYPH: Record<MemoryType, string> = {
 };
 
 const DAY = 86400000;
-export const STALE_DAYS = 90;
+export const STALE_DAYS = 180;
 
 // API timestamps are UTC but are often serialized without a timezone marker.
 // A marker-less ISO string is parsed as LOCAL time by browsers, which skews every
@@ -36,18 +36,53 @@ export function daysSince(iso: string | null | undefined): number | null {
   return Math.floor((Date.now() - parseTs(iso)) / DAY);
 }
 
-export function freshness(iso: string | null | undefined): {
+// What the server decided about a doc (backend/app/core/freshness.py).
+export type ChangedFile = { file: string; url?: string; changedAt: string };
+export type ServerFreshness = {
+  state: "needs_review" | "current" | "aging";
+  stale: boolean;
+  reason: "code_changed" | "age" | null;
+  changedFiles: ChangedFile[];
+  evidence: "code" | "age";
+};
+type FreshDoc = { lastVerifiedAt?: string | null; freshness?: ServerFreshness | null };
+
+function verifiedLabel(days: number | null): string {
+  if (days === null) return "never verified";
+  if (days <= 0) return "verified today";
+  if (days === 1) return "verified yesterday";
+  if (days < 30) return `verified ${days}d ago`;
+  if (days < 365) return `verified ${Math.floor(days / 30)}mo ago`;
+  return `verified ${Math.floor(days / 365)}y ago`;
+}
+
+// Whether a doc needs attention, and why. The server decides: a doc needs review when
+// code it cites changed, is current while that code is unchanged, and only falls back
+// to age when there is no code to compare with. Without a server verdict (older API),
+// the age rule is applied here.
+export function freshness(doc: FreshDoc): {
   label: string;
   stale: boolean;
   days: number | null;
+  state: ServerFreshness["state"];
+  changedFiles: ChangedFile[];
+  /** True when the verdict comes from comparing cited files with the repo. */
+  byCode: boolean;
 } {
-  const days = daysSince(iso);
-  if (days === null) return { label: "never verified", stale: true, days: null };
-  if (days <= 0) return { label: "verified today", stale: false, days };
-  if (days === 1) return { label: "verified yesterday", stale: false, days };
-  if (days < 30) return { label: `verified ${days}d ago`, stale: days > STALE_DAYS, days };
-  if (days < 365) return { label: `verified ${Math.floor(days / 30)}mo ago`, stale: days > STALE_DAYS, days };
-  return { label: `verified ${Math.floor(days / 365)}y ago`, stale: true, days };
+  const days = daysSince(doc.lastVerifiedAt);
+  const f = doc.freshness;
+  if (!f) {
+    const stale = days === null || days > STALE_DAYS;
+    return { label: verifiedLabel(days), stale, days, state: stale ? "aging" : "current", changedFiles: [], byCode: false };
+  }
+  if (f.state === "needs_review") {
+    const n = f.changedFiles.length;
+    return { label: n ? `${n} cited file${n === 1 ? "" : "s"} changed` : "needs review", stale: true, days, state: f.state, changedFiles: f.changedFiles, byCode: true };
+  }
+  if (f.state === "current" && f.evidence === "code") {
+    return { label: "cited code unchanged", stale: false, days, state: f.state, changedFiles: [], byCode: true };
+  }
+  return { label: verifiedLabel(days), stale: f.stale, days, state: f.state, changedFiles: [], byCode: false };
 }
 
 export function timeAgo(iso: string): string {

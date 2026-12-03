@@ -22,8 +22,12 @@ Before any non-trivial task (anything beyond a one-line, localized edit):
 
 After resolving something non-obvious, capture it with write_memory (lesson / incident /
 decision), writing an existing title updates it in place (no duplicates). Link related
-docs in the body with [[Exact Title]]. Periodically run check_drift and refresh any docs
-whose cited files have changed.`;
+docs in the body with [[Exact Title]].
+
+Keep the docs honest. When prime_context marks a doc needsReview, settle it once you have
+read the code it describes: verify_memory if it is still accurate, write_memory with the
+same title if it is out of date. Periodically run check_drift and do the same for the
+docs it lists.`;
 
 const TOOL_FILES: Record<Tool, string> = {
   claude: "CLAUDE.md",

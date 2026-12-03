@@ -204,6 +204,11 @@ class MemoryOut(BaseModel):
     notHelpfulCount: int = 0
     lastVerifiedAt: datetime | None = None
     verifiedBy: str | None = None
+    # "human" or "agent", and for an agent the name of its key.
+    verifiedVia: str | None = None
+    verifiedByKey: str | None = None
+    # Computed by app.core.freshness.freshness_of: state, stale, reason, changedFiles.
+    freshness: dict[str, Any] | None = None
     createdBy: str | None = None
     updatedBy: str | None = None
     createdAt: datetime
@@ -227,10 +232,22 @@ class MemoryListItem(BaseModel):
     helpfulCount: int = 0
     notHelpfulCount: int = 0
     lastVerifiedAt: datetime | None = None
+    freshness: dict[str, Any] | None = None
     createdAt: datetime
     updatedAt: datetime
     lastOpenedAt: datetime | None = None
     deletedAt: datetime | None = None
+
+
+class MemoryVerify(BaseModel):
+    """An agent's verdict on a doc it has just checked against the code."""
+
+    # Repo paths the agent read to check the doc. When the doc was flagged because cited
+    # files changed, every one of those files must be listed.
+    checkedFiles: list[str] = Field(default_factory=list, max_length=200)
+    # "current": the doc is still right. "deprecated": what it describes is gone.
+    outcome: str = Field(default="current", pattern="^(current|deprecated)$")
+    note: str | None = Field(default=None, max_length=500)
 
 
 class MemoryListResponse(BaseModel):
