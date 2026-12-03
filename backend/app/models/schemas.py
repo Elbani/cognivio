@@ -95,6 +95,23 @@ class TeamUpdate(BaseModel):
     agentWriteReview: bool | None = None
 
 
+class ProjectSummary(BaseModel):
+    """One card on the Projects page. A project is stored as a team."""
+
+    id: str
+    name: str
+    docCount: int = 0
+    staleCount: int = 0
+    folderCount: int = 0
+    repoConnected: bool = False
+    lastAgentAt: datetime | None = None
+
+
+class OrgProjectsOut(BaseModel):
+    memberCount: int = 0
+    projects: list[ProjectSummary] = Field(default_factory=list)
+
+
 class TeamOut(BaseModel):
     id: str
     orgId: str

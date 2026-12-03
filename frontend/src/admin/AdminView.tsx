@@ -253,7 +253,7 @@ function OverviewTab({ token, showPlans }: { token: string; showPlans: boolean }
   const cards: { n: number | string; l: string; sub: string; warn?: boolean }[] = [
     { n: t.users, l: "users", sub: `${t.verifiedUsers} verified` },
     { n: data.signups.last7d, l: "new this week", sub: wowStr, warn: wow < 0 },
-    { n: t.orgs, l: "organizations", sub: `${act.activeOrgs} active (30d) · ${t.teams} teams` },
+    { n: t.orgs, l: "organizations", sub: `${act.activeOrgs} active (30d) · ${t.teams} projects` },
     { n: t.memories, l: "memories", sub: "active docs" },
     {
       n: pct(data.retrieval), l: "retrieval hit-rate",

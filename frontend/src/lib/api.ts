@@ -197,6 +197,18 @@ export type Team = {
   updatedAt: string;
 };
 
+// A project as the Projects page shows it. Projects are stored as teams.
+export type ProjectSummary = {
+  id: string;
+  name: string;
+  docCount: number;
+  staleCount: number;
+  folderCount: number;
+  repoConnected: boolean;
+  lastAgentAt: string | null;
+};
+export type OrgProjects = { memberCount: number; projects: ProjectSummary[] };
+
 export type Member = {
   userId: string;
   email: string;

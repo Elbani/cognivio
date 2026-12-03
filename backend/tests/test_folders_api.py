@@ -93,3 +93,40 @@ async def test_folder_cannot_be_its_own_parent(client: AsyncClient, auth_headers
         f"/api/folders/{folder_id}", json={"parentId": folder_id}, headers=auth_headers
     )
     assert resp.status_code == 400
+
+
+async def test_free_plan_allows_many_folders(client: AsyncClient, auth_headers, workspace) -> None:
+    """The free plan limits projects (teams), not the folders inside one."""
+    for name in ("Backend", "Frontend", "Runbooks"):
+        resp = await client.post(_folders_url(workspace), json={"name": name}, headers=auth_headers)
+        assert resp.status_code == 201, resp.text
+
+
+async def test_projects_summary(client: AsyncClient, auth_headers, workspace, mongo_db) -> None:
+    team_id = workspace["team_id"]
+    for title in ("One", "Two"):
+        made = await client.post(
+            f"/api/teams/{team_id}/memories", json={"title": title, "type": "note", "content": "x", "tags": []},
+            headers=auth_headers,
+        )
+        assert made.status_code == 201, made.text
+    # A trashed doc does not count.
+    await client.delete(f"/api/memories/{made.json()['id']}", headers=auth_headers)
+    await client.post(_folders_url(workspace), json={"name": "Backend"}, headers=auth_headers)
+
+    resp = await client.get(f"/api/orgs/{workspace['org_id']}/projects", headers=auth_headers)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["memberCount"] == 1
+    assert len(body["projects"]) == 1
+    project = body["projects"][0]
+    assert project["id"] == team_id
+    assert project["docCount"] == 1
+    assert project["folderCount"] == 1
+    assert project["repoConnected"] is False
+    assert project["lastAgentAt"] is None
+
+
+async def test_projects_summary_needs_membership(client: AsyncClient, workspace) -> None:
+    resp = await client.get(f"/api/orgs/{workspace['org_id']}/projects")
+    assert resp.status_code in (401, 403)

@@ -77,7 +77,7 @@ function DangerZoneSection({ token, team, docCount, onWiped }: {
         <span className="settings-hint">
           Permanently removes every document in this team, including drafts, the project map,
           and anything in Trash, along with their version history. <b>This cannot be undone.</b>
-          {" "}Folders are kept. {docCount > 0 && <>This team currently has <b>{docCount}</b> active document{docCount === 1 ? "" : "s"}.</>}
+          {" "}Folders are kept. {docCount > 0 && <>This project currently has <b>{docCount}</b> active document{docCount === 1 ? "" : "s"}.</>}
         </span>
         {!confirming ? (
           <div className="settings-actions left">
@@ -134,7 +134,7 @@ function TeamKbSection({ token, team, canManage, onTeamUpdated }: {
     <section className="settings-card">
       <header>
         <h2>Knowledge base</h2>
-        <p>{canManage ? "Control how agents write to this team's memory." : "You need an admin role to change these settings."}</p>
+        <p>{canManage ? "Control how agents write to this project's docs." : "You need an admin role to change these settings."}</p>
       </header>
       <div className="settings-field">
         <label>Review agent write-back</label>

@@ -6,8 +6,7 @@ from bson import ObjectId
 from fastapi import APIRouter, HTTPException, status
 from pymongo.errors import DuplicateKeyError
 
-from app.api.deps import CurrentVerifiedUser, Db, TeamCtx, effective_role, ensure_role, plan_unlocked
-from app.core.config import settings
+from app.api.deps import CurrentVerifiedUser, Db, TeamCtx, effective_role, ensure_role
 from app.models.enums import Role
 from app.models.schemas import FolderCreate, FolderOut, FolderUpdate, document_id
 from app.utils import normalize_title
@@ -67,17 +66,7 @@ async def list_folders(ctx: TeamCtx, db: Db) -> list[FolderOut]:
 @router.post("/teams/{team_id}/folders", response_model=FolderOut, status_code=status.HTTP_201_CREATED)
 async def create_folder(payload: FolderCreate, ctx: TeamCtx, db: Db) -> FolderOut:
     ensure_role(ctx.role, Role.editor)
-    # Free plan = one project. A "project" is a TOP-LEVEL folder (parentId None);
-    # subfolders organize within it and are unlimited, so only gate new top-level ones.
-    if (
-        not plan_unlocked(ctx.org, ctx.user)
-        and payload.parentId is None
-        and await db.folders.count_documents({"teamId": ctx.team_id, "parentId": None}) >= 1
-    ):
-        raise HTTPException(
-            status_code=402,
-            detail=f"Multiple projects are on the Teams plan. The free plan includes one. {settings.upgrade_hint}",
-        )
+    # Folders are not gated by plan. The free plan limits projects (teams), in orgs.py.
     await ensure_parent_exists(db, ctx.team_id, payload.parentId)
 
     now = datetime.now(timezone.utc)
@@ -94,7 +83,7 @@ async def create_folder(payload: FolderCreate, ctx: TeamCtx, db: Db) -> FolderOu
     try:
         await db.folders.insert_one(folder)
     except DuplicateKeyError as exc:
-        raise HTTPException(status_code=409, detail="Project name already exists") from exc
+        raise HTTPException(status_code=409, detail="Folder name already exists") from exc
 
     return folder_out(folder)
 
@@ -115,7 +104,7 @@ async def update_folder(folder_id: str, payload: FolderUpdate, user: CurrentVeri
     try:
         await db.folders.update_one({"_id": folder_id}, {"$set": update})
     except DuplicateKeyError as exc:
-        raise HTTPException(status_code=409, detail="Project name already exists") from exc
+        raise HTTPException(status_code=409, detail="Folder name already exists") from exc
 
     updated = await db.folders.find_one({"_id": folder_id})
     assert updated is not None
@@ -129,7 +118,7 @@ async def delete_folder(folder_id: str, user: CurrentVerifiedUser, db: Db) -> No
 
     child = await db.folders.find_one({"teamId": team_id, "parentId": folder_id})
     if child is not None:
-        raise HTTPException(status_code=409, detail="Delete child projects first")
+        raise HTTPException(status_code=409, detail="Delete the folders inside it first")
 
     await db.folders.delete_one({"_id": folder_id})
     await db.memories.update_many(

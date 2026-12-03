@@ -79,7 +79,7 @@ export function RepoView({ token, teamId, canManage, onOpen }: {
     return (
       <div className="ws-grid" style={{ gap: 18, maxWidth: 560 }}>
         <p style={{ color: "var(--text-secondary)", fontSize: 14, marginTop: 0 }}>
-          Connect this team's Git repo (read-only) to see <b>which parts of the codebase have no docs</b> and detect
+          Connect this project's Git repo (read-only) to see <b>which parts of the codebase have no docs</b> and detect
           docs whose referenced code changed, server-side, so it works for Remote MCP too.
         </p>
         {!canManage ? (

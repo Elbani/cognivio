@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from bson import ObjectId
 from fastapi import APIRouter, BackgroundTasks, HTTPException, status
@@ -18,6 +18,8 @@ from app.models.schemas import (
     MemberUpdate,
     OrgCreate,
     OrgOut,
+    OrgProjectsOut,
+    ProjectSummary,
     OrgUpdate,
     TeamCreate,
     TeamOut,
@@ -289,13 +291,56 @@ async def list_teams(ctx: OrgCtx, db: Db) -> list[TeamOut]:
     return teams
 
 
+# The UI calls a team a "project". This feeds the Projects page: every project of the
+# org with enough numbers to tell them apart. Stale uses the same 90 days as Insights.
+PROJECT_STALE_DAYS = 90
+
+
+@router.get("/orgs/{org_id}/projects", response_model=OrgProjectsOut)
+async def list_projects(ctx: OrgCtx, db: Db) -> OrgProjectsOut:
+    teams = [t async for t in db.teams.find({"orgId": ctx.org_id}).sort("name", 1)]
+    ids = [t["_id"] for t in teams]
+    cutoff = datetime.now(timezone.utc) - timedelta(days=PROJECT_STALE_DAYS)
+    live = {"teamId": {"$in": ids}, "deletedAt": None}
+
+    async def per_team(collection, match: dict, value: dict | None = None) -> dict:
+        group = {"_id": "$teamId", "n": value or {"$sum": 1}}
+        return {r["_id"]: r["n"] async for r in collection.aggregate([{"$match": match}, {"$group": group}])}
+
+    docs = await per_team(db.memories, live)
+    stale = await per_team(
+        db.memories, {**live, "$or": [{"lastVerifiedAt": None}, {"lastVerifiedAt": {"$lt": cutoff}}]}
+    )
+    folders = await per_team(db.folders, {"teamId": {"$in": ids}})
+    last_agent = await per_team(
+        db.audit_log, {"orgId": ctx.org_id, "actor": "agent", "teamId": {"$in": ids}}, {"$max": "$at"}
+    )
+    with_repo = {r["teamId"] async for r in db.repos.find({"teamId": {"$in": ids}}, {"teamId": 1})}
+    members = len(await db.memberships.distinct("userId", {"orgId": ctx.org_id}))
+    return OrgProjectsOut(
+        memberCount=members,
+        projects=[
+            ProjectSummary(
+                id=t["_id"],
+                name=t["name"],
+                docCount=docs.get(t["_id"], 0),
+                staleCount=stale.get(t["_id"], 0),
+                folderCount=folders.get(t["_id"], 0),
+                repoConnected=t["_id"] in with_repo,
+                lastAgentAt=last_agent.get(t["_id"]),
+            )
+            for t in teams
+        ],
+    )
+
+
 @router.post("/orgs/{org_id}/teams", response_model=TeamOut, status_code=status.HTTP_201_CREATED)
 async def create_team(payload: TeamCreate, ctx: OrgCtx, db: Db) -> TeamOut:
     ensure_role(ctx.role, Role.admin)
     if not plan_unlocked(ctx.org, ctx.user) and await db.teams.count_documents({"orgId": ctx.org_id}) >= 1:
         raise HTTPException(
             status_code=402,
-            detail=f"Multiple teams are on the Teams plan. The free plan includes one team. {settings.upgrade_hint}",
+            detail=f"Multiple projects are on the Teams plan. The free plan includes one project. {settings.upgrade_hint}",
         )
     now = datetime.now(timezone.utc)
     slug = await _unique_slug(db, "teams", slugify(payload.name), {"orgId": ctx.org_id})
@@ -332,8 +377,8 @@ async def update_team(payload: TeamUpdate, ctx: TeamCtx, db: Db) -> TeamOut:
 async def delete_team(ctx: TeamCtx, db: Db) -> None:
     ensure_role(ctx.role, Role.admin)
     if await db.memories.find_one({"teamId": ctx.team_id}) is not None:
-        raise HTTPException(status_code=409, detail="Delete the team's memories first")
+        raise HTTPException(status_code=409, detail="Move this project's docs to Trash and empty it first")
     if await db.folders.find_one({"teamId": ctx.team_id}) is not None:
-        raise HTTPException(status_code=409, detail="Delete the team's projects first")
+        raise HTTPException(status_code=409, detail="Delete this project's folders first")
     await db.teams.delete_one({"_id": ctx.team_id})
     await db.memberships.delete_many({"teamId": ctx.team_id})

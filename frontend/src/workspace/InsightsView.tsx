@@ -34,7 +34,7 @@ export function InsightsView({ token, orgId, onView, onOpen }: {
     <div className="ws-grid" style={{ gap: 22 }}>
       <p style={{ color: "var(--text-secondary)", fontSize: 14, marginTop: 0 }}>
         How much your knowledge base covers, where agents came up empty, and what they've been doing
-        across <b>all teams</b> in the last {activity.days} days.
+        across <b>all projects</b> in the last {activity.days} days.
       </p>
 
       {/* Coverage */}
@@ -42,12 +42,12 @@ export function InsightsView({ token, orgId, onView, onOpen }: {
         <div className="ws-card ws-stat" style={{ cursor: "pointer" }} onClick={() => onView("memories")}>
           <div className="n">{coverage.docs}</div>
           <div className="l">docs</div>
-          <div className="sub">across {coverage.teams} team{coverage.teams === 1 ? "" : "s"}</div>
+          <div className="sub">across {coverage.teams} project{coverage.teams === 1 ? "" : "s"}</div>
         </div>
         <div className="ws-card ws-stat">
           <div className="n" style={{ color: mapGap ? "#b45309" : undefined }}>{coverage.teamsWithMap}/{coverage.teams}</div>
-          <div className="l">teams with a map</div>
-          <div className="sub">{mapGap ? `${mapGap} missing an entry point` : "every team is oriented"}</div>
+          <div className="l">projects with a map</div>
+          <div className="sub">{mapGap ? `${mapGap} missing an entry point` : "every project is oriented"}</div>
         </div>
         <div className="ws-card ws-stat" style={{ cursor: "pointer" }} onClick={() => onView("memories")}>
           <div className="n" style={{ color: coverage.stale ? "#b45309" : undefined }}>{coverage.stale}</div>

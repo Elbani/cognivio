@@ -248,9 +248,9 @@ export function MemoryDetail(props: Props) {
           </>
         )}
 
-        <h4>Project</h4>
+        <h4>Folder</h4>
         <select className="ws-select" value={memory.folderId ?? ""} disabled={readOnly} onChange={(e) => patch({ folderId: e.target.value || null })}>
-          <option value="">No project</option>
+          <option value="">No folder</option>
           {folders.map((fl) => <option key={fl.id} value={fl.id}>{fl.name}</option>)}
         </select>
 

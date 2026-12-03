@@ -110,8 +110,8 @@ export function MemoriesBrowser({ memories, folders, onOpen, simple, onTrash, on
           <option value="deprecated">Deprecated</option>
         </select>
         <select className="ws-select" value={project} onChange={(e) => setProject(e.target.value)}>
-          <option value="all">Any project</option>
-          <option value="none">No project</option>
+          <option value="all">Any folder</option>
+          <option value="none">No folder</option>
           {folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
         </select>
         <button

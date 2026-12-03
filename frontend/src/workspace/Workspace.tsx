@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import "../styles/workspace.css";
 import {
-  apiRequest, AuditEntry, Folder, MapResponse, Member, Memory, MemoryListItem,
+  apiRequest, AuditEntry, Folder, MapResponse, Member, Memory, MemoryListItem, ProjectSummary,
   MemoryType, Org, Team, User, MEMORY_TYPES, MEMORY_TYPE_LABELS, UserTheme } from "../lib/api";
 import { freshness, TYPE_COLOR } from "./shared";
 import { GettingStarted, Overview } from "./Overview";
@@ -16,21 +16,23 @@ import { RepoView } from "./RepoView";
 import { ProjectDocsView } from "./ProjectDocsView";
 import { MembersView } from "./MembersView";
 import { HelpView } from "./HelpView";
+import { ProjectsView } from "./ProjectsView";
 import { SettingsView } from "./SettingsView";
 import { ConnectDialog } from "./ConnectDialog";
 import { Tour, TourStep } from "./Tour";
 import { ScopeMenu } from "./ScopeMenu";
 
-type View = "overview" | "map" | "memories" | "graph" | "agents" | "insights" | "repo" | "projectdocs" | "members" | "trash" | "help" | "settings" | "review";
+type View = "overview" | "map" | "memories" | "graph" | "agents" | "insights" | "repo" | "projectdocs" | "members" | "trash" | "help" | "settings" | "review" | "projects";
 
 type DialogKind = "new-org" | "rename-org" | "new-team" | "rename-team" | "new-project";
 
 const DIALOG_META: Record<DialogKind, { title: string; label: string; submit: string }> = {
   "new-org": { title: "New organization", label: "Organization name", submit: "Create" },
   "rename-org": { title: "Rename organization", label: "Organization name", submit: "Save" },
-  "new-team": { title: "New team", label: "Team name", submit: "Create" },
-  "rename-team": { title: "Rename team", label: "Team name", submit: "Save" },
-  "new-project": { title: "New project", label: "Project name", submit: "Create" }
+  // In the UI a team is a "project" and a folder is a "folder". The kinds keep the stored names.
+  "new-team": { title: "New project", label: "Project name", submit: "Create project" },
+  "rename-team": { title: "Rename project", label: "Project name", submit: "Save" },
+  "new-project": { title: "New folder", label: "Folder name", submit: "Create" }
 };
 
 // All glyphs are monochrome text-style; symbols that default to emoji presentation
@@ -51,7 +53,7 @@ const NAV: { id: View; label: string; glyph: string; advanced?: true }[] = [
 ];
 
 // Sections that can be restored from ?view= on refresh / deep-link.
-const VIEWS: View[] = ["overview", "map", "memories", "graph", "agents", "insights", "repo", "projectdocs", "members", "trash", "help", "settings", "review"];
+const VIEWS: View[] = ["overview", "map", "memories", "graph", "agents", "insights", "repo", "projectdocs", "members", "trash", "help", "settings", "review", "projects"];
 
 export function Workspace({ token, user, ui = "terminal", selfHosted = false, contactEmail = null, onLogout, onUserUpdated }: { token: string; user: User | null; ui?: UserTheme; selfHosted?: boolean; contactEmail?: string | null; onLogout: () => void; onUserUpdated: (user: User) => void }) {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -88,7 +90,10 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
   const [mode, setMode] = useState<ViewMode>(() => (localStorage.getItem("kb-view") === "advanced" ? "advanced" : "simple"));
   const [tourOpen, setTourOpen] = useState(() => !localStorage.getItem("ac-welcomed"));
   const [editId, setEditId] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<{ kind: DialogKind; value: string } | null>(null);
+  // orgId and teamId name what the dialog acts on. Without them it acts on the current ones.
+  const [dialog, setDialog] = useState<{ kind: DialogKind; value: string; orgId?: string; teamId?: string } | null>(null);
+  // Bumped after a project or organization changes, so the Projects page reloads its numbers.
+  const [projectsEpoch, setProjectsEpoch] = useState(0);
   const [connectOpen, setConnectOpen] = useState(false);
   // On a phone the rail is a drawer behind the menu button. Wide screens ignore this.
   const [navOpen, setNavOpen] = useState(false);
@@ -248,26 +253,32 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
 
   const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
 
-  async function submitDialog(name: string) {
+  async function submitDialog(name: string, pickedOrg?: string) {
     const d = dialog;
     if (!d) return;
     try {
+      const targetOrg = pickedOrg ?? d.orgId ?? orgId;
+      const targetTeam = d.teamId ?? teamId;
       if (d.kind === "new-org") {
         const o = await apiRequest<Org>("/api/orgs", { method: "POST", token, body: { name } });
         setOrgs((c) => [...c, o].sort(byName)); setOrgId(o.id);
-      } else if (d.kind === "rename-org" && orgId) {
-        const o = await apiRequest<Org>(`/api/orgs/${orgId}`, { method: "PATCH", token, body: { name } });
+      } else if (d.kind === "rename-org" && targetOrg) {
+        const o = await apiRequest<Org>(`/api/orgs/${targetOrg}`, { method: "PATCH", token, body: { name } });
         setOrgs((c) => c.map((x) => (x.id === o.id ? o : x)).sort(byName));
-      } else if (d.kind === "new-team" && orgId) {
-        const t = await apiRequest<Team>(`/api/orgs/${orgId}/teams`, { method: "POST", token, body: { name } });
-        setTeams((c) => [...c, t].sort(byName)); setSelectedId(null); setTeamId(t.id);
-      } else if (d.kind === "rename-team" && teamId) {
-        const t = await apiRequest<Team>(`/api/teams/${teamId}`, { method: "PATCH", token, body: { name } });
+      } else if (d.kind === "new-team" && targetOrg) {
+        const t = await apiRequest<Team>(`/api/orgs/${targetOrg}/teams`, { method: "POST", token, body: { name } });
+        // Open the new project. For another organization the teams effect loads its list.
+        if (targetOrg === orgId) setTeams((c) => [...c, t].sort(byName));
+        setSelectedId(null); setOrgId(targetOrg); setTeamId(t.id);
+        setView("overview"); setSearchParams({});
+      } else if (d.kind === "rename-team" && targetTeam) {
+        const t = await apiRequest<Team>(`/api/teams/${targetTeam}`, { method: "PATCH", token, body: { name } });
         setTeams((c) => c.map((x) => (x.id === t.id ? t : x)).sort(byName));
       } else if (d.kind === "new-project" && teamId) {
         const f = await apiRequest<Folder>(`/api/teams/${teamId}/folders`, { method: "POST", token, body: { name } });
         setFolders((c) => [...c, f].sort(byName));
       }
+      setProjectsEpoch((n) => n + 1);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Action failed");
     }
@@ -279,12 +290,33 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
   const hasTeams = isPlatformAdmin || currentOrg?.plan === "enterprise";
   const canAddOrg = isPlatformAdmin || orgs.length === 0 || orgs.some((o) => o.plan === "enterprise");
   const upsell = (what: string) =>
-    setError(`${what} are on the Teams plan. The free plan covers one person (1 org, 1 team, 1 project). ${contactEmail ? `Contact ${contactEmail} to turn on Teams.` : "Ask your administrator to turn on Teams."}`);
-  const createProject = () => (hasTeams || folders.length === 0 ? setDialog({ kind: "new-project", value: "" }) : upsell("Multiple projects"));
+    setError(`${what} are on the Teams plan. The free plan covers one person with one organization and one project. ${contactEmail ? `Contact ${contactEmail} to turn on Teams.` : "Ask your administrator to turn on Teams."}`);
+  // A folder groups docs inside a project. Folders are not limited by plan.
+  const createProject = () => setDialog({ kind: "new-project", value: "" });
   const createOrg = () => (canAddOrg ? setDialog({ kind: "new-org", value: "" }) : upsell("Multiple organizations"));
-  const createTeam = () => (hasTeams || teams.length === 0 ? setDialog({ kind: "new-team", value: "" }) : upsell("Multiple teams"));
-  const renameOrg = () => setDialog({ kind: "rename-org", value: currentOrg?.name ?? "" });
-  const renameTeam = () => setDialog({ kind: "rename-team", value: currentTeam?.name ?? "" });
+  const canAddTeam = canManage && (hasTeams || teams.length === 0);
+  const createTeam = () => (canAddTeam ? setDialog({ kind: "new-team", value: "" }) : upsell("Multiple projects"));
+  // Organizations a new project can go into: ones the user manages that take more projects.
+  const projectOrgs = (target: string) => orgs.filter((o) => o.id === target || ((o.role === "owner" || o.role === "admin") && (isPlatformAdmin || o.plan === "enterprise")));
+
+  async function deleteProject(inOrg: string, p: ProjectSummary) {
+    if (p.docCount > 0 || p.folderCount > 0) {
+      setError(`"${p.name}" still has ${p.docCount} doc${p.docCount === 1 ? "" : "s"} and ${p.folderCount} folder${p.folderCount === 1 ? "" : "s"}. Move the docs to Trash, empty the Trash and delete the folders, then delete the project.`);
+      return;
+    }
+    if (!window.confirm(`Delete the project "${p.name}"? This cannot be undone.`)) return;
+    try {
+      await apiRequest(`/api/teams/${p.id}`, { method: "DELETE", token });
+      if (inOrg === orgId) {
+        const left = teams.filter((t) => t.id !== p.id);
+        setTeams(left);
+        if (p.id === teamId) setTeamId(left[0]?.id ?? null);
+      }
+      setProjectsEpoch((n) => n + 1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not delete the project");
+    }
+  }
 
   async function trashMemory(id: string) {
     await apiRequest(`/api/memories/${id}`, { method: "DELETE", token });
@@ -327,12 +359,12 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
   const shown: View = mode === "simple" && view === "overview" ? "memories" : view;
   const fullBleed = Boolean(selectedId) || shown === "graph" || shown === "map";
   const titleByView: Record<View, string> = {
-    overview: "Overview", map: "Project Map", memories: "Docs", graph: "Graph", agents: "Agents", insights: "Insights", repo: "Repo", projectdocs: "Project Docs", members: "Members", trash: "Trash", help: "Help & API", settings: "Settings", review: "Review"
+    projects: "Projects", overview: "Overview", map: "Project Map", memories: "Docs", graph: "Graph", agents: "Agents", insights: "Insights", repo: "Repo", projectdocs: "Project Docs", members: "Members", trash: "Trash", help: "Help & API", settings: "Settings", review: "Review"
   };
 
   const tourSteps: TourStep[] = [
     { place: "center", title: "Welcome to Cognivio", body: "A quick tour of your team's knowledge base, the place your AI agents read before they act. Takes about a minute." },
-    { sel: '[data-tour="switcher"]', place: "right", title: "Org & team", body: "This is where you are. Open it to switch organization or team, or to create a new one. Each team has its own docs, map, and agents." },
+    { sel: '[data-tour="switcher"]', place: "right", title: "Organization and project", body: "This is where you are. An organization holds people and projects. Each project has its own docs, map and agents. Open the project to switch, or All projects to see and create everything." },
     { sel: '[data-tour="mode"]', place: "right", title: "Simple and advanced view", body: "Simple opens on your docs and keeps only what you need to write them and connect an agent. Advanced adds the Overview, Graph, Insights, Repo and Project Docs. Switch here anytime." },
     ...(mode === "advanced" ? [{ sel: '[data-tour="nav-overview"]', place: "right" as const, title: "Overview", body: "The health of your knowledge base at a glance, plus a getting-started checklist." }] : []),
     { sel: '[data-tour="nav-map"]', place: "right", title: "Project Map", body: "The entry point your agents read first. It points them to everything else." },
@@ -362,6 +394,8 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
           label={DIALOG_META[dialog.kind].label}
           submitLabel={DIALOG_META[dialog.kind].submit}
           initial={dialog.value}
+          orgChoices={dialog.kind === "new-team" ? projectOrgs(dialog.orgId ?? orgId ?? "") : []}
+          orgId={dialog.orgId ?? orgId ?? ""}
           onSubmit={submitDialog}
           onClose={() => setDialog(null)}
         />
@@ -372,11 +406,9 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
           <button className="ws-iconbtn ws-rail-close" aria-label="Close menu" onClick={() => setNavOpen(false)}>✕</button>
         </div>
         <ScopeMenu
-          token={token} orgs={orgs} teams={teams} orgId={orgId} teamId={teamId}
-          showPlan={!selfHosted} contactEmail={contactEmail} canManage={canManage} canAddOrg={canAddOrg} canAddTeam={canManage && (hasTeams || teams.length === 0)}
-          onSelectOrg={(id) => { setOrgId(id); setSelectedId(null); }}
-          onSelectTeam={(oid, tid) => { setOrgId(oid); setTeamId(tid); setSelectedId(null); setNavOpen(false); }}
-          onNewOrg={createOrg} onNewTeam={createTeam} onRenameOrg={renameOrg} onRenameTeam={renameTeam}
+          orgs={orgs} teams={teams} orgId={orgId} teamId={teamId} canAddTeam={canAddTeam}
+          onSelectTeam={(oid, tid) => { setOrgId(oid); setTeamId(tid); setSelectedId(null); setNavOpen(false); if (view === "projects") goView("overview"); }}
+          onNewTeam={createTeam} onAllProjects={() => goView("projects")}
         />
 
         {/* Both options are always on screen, so the current view and the other one are obvious. */}
@@ -445,7 +477,7 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
             </div>
           )}
           <div className="right">
-            {view === "memories" && mode === "advanced" && canEdit && !selectedId && <button className="ws-btn sm" onClick={createProject}>+ Project</button>}
+            {view === "memories" && mode === "advanced" && canEdit && !selectedId && <button className="ws-btn sm" onClick={createProject}>+ Folder</button>}
             {canEdit && (
               <div className="ws-newmenu" ref={newRef}>
                 <button className="ws-btn primary" data-tour="new-doc" onClick={() => setNewOpen((v) => !v)}>+ New doc</button>
@@ -473,7 +505,7 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
 
         <div className={fullBleed ? "ws-content flush" : "ws-content"} style={fullBleed ? { overflow: "hidden" } : undefined}>
           {!teamId ? (
-            <div className="ws-empty"><h2>No team</h2><p>Create or pick a team to begin.</p></div>
+            <div className="ws-empty"><h2>No project</h2><p>Create or pick a project to begin.</p></div>
           ) : selectedId ? (
             <MemoryDetail
               token={token} memoryId={selectedId} memories={memories} folders={folders}
@@ -511,6 +543,16 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
             <ProjectDocsView token={token} teamId={teamId!} />
           ) : view === "members" ? (
             <MembersView token={token} orgId={orgId!} contactEmail={contactEmail} unlocked={hasTeams} members={members} canManage={canManage} currentUserId={user?.id ?? null} onChanged={() => apiRequest<Member[]>(`/api/orgs/${orgId}/members`, { token }).then(setMembers).catch(() => undefined)} />
+          ) : view === "projects" ? (
+            <ProjectsView
+              token={token} orgs={orgs} orgId={orgId} teamId={teamId} isPlatformAdmin={isPlatformAdmin} canAddOrg={canAddOrg} refreshKey={projectsEpoch} showPlan={!selfHosted} contactEmail={contactEmail}
+              onOpen={(oid, tid) => { setOrgId(oid); setTeamId(tid); setSelectedId(null); setView("overview"); setSearchParams({}); }}
+              onNewProject={(oid) => setDialog({ kind: "new-team", value: "", orgId: oid })}
+              onNewOrg={createOrg}
+              onRenameOrg={(o) => setDialog({ kind: "rename-org", value: o.name, orgId: o.id })}
+              onRenameProject={(oid, p) => setDialog({ kind: "rename-team", value: p.name, orgId: oid, teamId: p.id })}
+              onDeleteProject={deleteProject}
+            />
           ) : view === "help" ? (
             <HelpView />
           ) : view === "settings" ? (
@@ -536,16 +578,19 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
 // True at the widths where the rail is a drawer. Keep in step with workspace.css.
 function isNarrow() { return window.matchMedia("(max-width: 860px)").matches; }
 
-function ScopeDialog({ title, label, submitLabel, initial, onSubmit, onClose }: {
-  title: string; label: string; submitLabel: string; initial: string;
-  onSubmit: (name: string) => Promise<void>; onClose: () => void;
+// orgChoices: for a new project, the organizations it can go into. The picker shows only
+// when there is more than one.
+function ScopeDialog({ title, label, submitLabel, initial, orgChoices, orgId, onSubmit, onClose }: {
+  title: string; label: string; submitLabel: string; initial: string; orgChoices: Org[]; orgId: string;
+  onSubmit: (name: string, orgId?: string) => Promise<void>; onClose: () => void;
 }) {
   const [value, setValue] = useState(initial);
+  const [org, setOrg] = useState(orgId);
   const [busy, setBusy] = useState(false);
   async function go() {
     if (!value.trim() || busy) return;
     setBusy(true);
-    await onSubmit(value.trim());
+    await onSubmit(value.trim(), orgChoices.length > 1 ? org : undefined);
   }
   return (
     <div className="ac-overlay" onClick={onClose}>
@@ -556,6 +601,14 @@ function ScopeDialog({ title, label, submitLabel, initial, onSubmit, onClose }: 
             <input className="scope-input" autoFocus value={value} onChange={(e) => setValue(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") go(); if (e.key === "Escape") onClose(); }} />
           </label>
+          {orgChoices.length > 1 && (
+            <label className="scope-label" style={{ marginTop: 14 }}>Organization
+              <select className="ws-select scope-input" value={org} onChange={(e) => setOrg(e.target.value)}>
+                {orgChoices.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+              </select>
+            </label>
+          )}
+          {orgChoices.length === 1 && <p className="scope-hint">It will be created in <b>{orgChoices[0].name}</b>.</p>}
         </div>
         <div className="ac-modal-foot">
           <span className="spacer" />

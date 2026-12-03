@@ -80,7 +80,7 @@ export function AgentsView({
       ) : (
         <>
           <p style={{ color: "var(--text-secondary)", fontSize: 14, marginTop: 0 }}>
-            What your agents have been reading and writing across <b>all teams</b>. Full history is kept. Filter, sort, and page through it below.
+            What your agents have been reading and writing across <b>all projects</b>. Full history is kept. Filter, sort, and page through it below.
           </p>
 
           <div className="ws-filters">
@@ -92,8 +92,8 @@ export function AgentsView({
               <option value="">All actions</option>
               {Object.entries(ACTION_LABEL).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
             </select>
-            <select className="ws-select" value={fTeam} onChange={onFilter(setFTeam)} title="Filter by team">
-              <option value="">All teams</option>
+            <select className="ws-select" value={fTeam} onChange={onFilter(setFTeam)} title="Filter by project">
+              <option value="">All projects</option>
               <option value="__org__">org-wide</option>
               {teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
             </select>
@@ -111,7 +111,7 @@ export function AgentsView({
                       When {order === "desc" ? "↓" : "↑"}
                     </button>
                   </th>
-                  <th>Key</th><th>Team</th><th>Action</th><th>Target</th>
+                  <th>Key</th><th>Project</th><th>Action</th><th>Target</th>
                 </tr></thead>
                 <tbody>
                   {rows.map((a) => (

@@ -41,12 +41,12 @@ export function HelpView() {
       <p>Everything is organized in a simple hierarchy:</p>
       <ul>
         <li><b>Organization</b>: your top-level workspace. Created automatically when you sign up.</li>
-        <li><b>Team</b>: a space within an org with its own docs, map, and agents. You start with a <b>Main</b> team.</li>
-        <li><b>Project</b>: an optional folder to group docs inside a team. Docs don't need one.</li>
+        <li><b>Project</b>: a space within an organization with its own docs, Project Map, repo and agent activity. You start with one called <b>Main</b>. The API and the MCP tools call a project a <code>team</code>, so <code>team_id</code> is the id of a project.</li>
+        <li><b>Folder</b>: an optional way to group docs inside a project. Docs don't need one.</li>
         <li><b>Doc</b>: a typed Markdown document (the unit of knowledge).</li>
       </ul>
       <p>
-        Docs connect to each other with <code>[[wiki links]]</code>, forming a graph. Each team has a special
+        Docs connect to each other with <code>[[wiki links]]</code>, forming a graph. Each project has a special
         <b> Project Map</b> doc that acts as the entry point, the first thing an agent reads to orient itself.
       </p>
 
@@ -63,7 +63,7 @@ export function HelpView() {
         <li><b>Graph</b> (advanced view): see how docs connect; spot orphans and broken links.</li>
         <li><b>Agents</b>: create API keys and watch what your agents read and write.</li>
         <li><b>Insights</b> (advanced view): org-wide coverage, knowledge gaps (searches that found nothing), retrieval hit-rate, agent activity, per-doc usage (most-read vs. never-read), and usefulness (docs agents rated helpful or flagged as noise).</li>
-        <li><b>Repo</b> (advanced view): connect this team's Git repo (read-only) to see which parts of the codebase have no docs, and which docs have drifted from the code.</li>
+        <li><b>Repo</b> (advanced view): connect this project's Git repo (read-only) to see which parts of the codebase have no docs, and which docs have drifted from the code.</li>
         <li><b>Review</b>: appears when write-back review is on: approve or dismiss the drafts agents wrote before they go live.</li>
         <li><b>Members</b>: invite people and set their roles.</li>
       </ul>
@@ -109,7 +109,7 @@ export function HelpView() {
       <h2 id="keys">API keys</h2>
       <p>
         Agents authenticate with an API key (admins create these under <b>Agents → API keys</b>). A key belongs to an
-        org, can be restricted to a single team, and carries scopes:
+        org, can be restricted to a single project, and carries scopes:
       </p>
       <ul>
         <li><code>memory:read</code>: read and search docs.</li>
@@ -420,7 +420,7 @@ env = { KB_BASE_URL = "${BASE}", KB_API_KEY = "ak_your_key_here" }`}</code></pre
 
       <h2 id="repo">Repo coverage &amp; drift</h2>
       <p>
-        Connect a team's Git repo (read-only) under the <b>Repo</b> tab to turn "you haven't documented X" into something
+        Connect a project's Git repo (read-only) under the <b>Repo</b> tab to turn "you haven't documented X" into something
         you can see. It runs server-side, so the Remote MCP <code>check_drift</code> tool works with no local setup; the
         local stdio connector's <code>check_drift</code> diffs your working tree instead.
       </p>
@@ -444,7 +444,7 @@ env = { KB_BASE_URL = "${BASE}", KB_API_KEY = "ak_your_key_here" }`}</code></pre
       <p>
         People sign in through the UI, but the underlying endpoints are <code>POST /api/auth/register</code>,
         <code>POST /api/auth/login</code> (returns a 30-minute JWT), and <code>GET /api/auth/me</code>. Registration
-        automatically creates your organization, a <b>Main</b> team, and an owner membership, so you can start
+        automatically creates your organization, a <b>Main</b> project, and an owner membership, so you can start
         writing immediately, no setup required.
       </p>
     </div>

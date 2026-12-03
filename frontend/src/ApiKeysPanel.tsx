@@ -87,7 +87,7 @@ export function ApiKeysPanel({
         <div className="key-form-row">
           <input className="ws-input" placeholder="Key name (e.g. ci-agent)" value={name} onChange={(e) => setName(e.target.value)} />
           <select className="ws-select" value={teamId} onChange={(e) => setTeamId(e.target.value)} title="Restrict to a team">
-            <option value="">All teams in org</option>
+            <option value="">All projects in the organization</option>
             {teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
           <button className="ws-btn primary" onClick={createKey}>Create key</button>
@@ -108,7 +108,7 @@ export function ApiKeysPanel({
       ) : (
         <table className="ws-table">
           <thead>
-            <tr><th>Name</th><th>Prefix</th><th>Scopes</th><th>Team</th><th>Last used</th><th></th></tr>
+            <tr><th>Name</th><th>Prefix</th><th>Scopes</th><th>Project</th><th>Last used</th><th></th></tr>
           </thead>
           <tbody>
             {keys.map((k) => {
