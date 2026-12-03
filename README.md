@@ -50,7 +50,7 @@ cd cognivio
 docker compose up -d
 ```
 
-Open http://localhost:8080 and register. You get an organization and a team right away.
+Open http://localhost:8080 and register. You get an organization and a first project right away.
 
 That is the whole setup, on macOS, Linux and Windows. Compose pulls the published image,
 `ghcr.io/elbani/cognivio`, for amd64 and arm64, and starts MongoDB next to it. Nothing
@@ -94,8 +94,12 @@ See [`mcp_server/README.md`](mcp_server/README.md).
 ## How it works
 
 A doc is a Markdown document with a type: `map`, `architecture`, `decision`, `playbook`,
-`incident`, `lesson` or `note`. Docs link to each other with `[[wiki links]]`. Each team
+`incident`, `lesson` or `note`. Docs link to each other with `[[wiki links]]`. Each project
 has one Project Map, which is the page an agent reads first.
+
+An organization holds people and projects. A project holds its own docs, Project Map,
+repo connection and agent activity. The API and the MCP tools call a project a `team`, so
+`team_id` is the id of a project.
 
 1. Before a task, the agent calls `prime_context("the task")`. It gets the Project Map and
    the best-matching docs as excerpts. Ranking combines keyword matching with embedding
@@ -105,6 +109,8 @@ has one Project Map, which is the page an agent reads first.
 3. It does the work.
 4. It calls `write_memory` with anything non-obvious it found. It can also call
    `mark_helpful` on a doc, which moves that doc up or down in later results.
+5. If `prime_context` marked a doc `needsReview`, the agent settles it once it has read the
+   code: `verify_memory` when the doc is still accurate, `write_memory` when it is not.
 
 ## Features
 
@@ -112,8 +118,17 @@ has one Project Map, which is the page an agent reads first.
 - Search by meaning and by keyword. The embedding model is `BAAI/bge-small-en-v1.5`,
   run with `fastembed` on ONNX. Set `EMBEDDINGS_ENABLED=false` for keyword search only.
 - A review queue that holds agent writes as drafts until someone approves them.
-- Version history on every doc, a Verify button, and a stale flag after 90 days without
-  verification.
+- Version history on every doc.
+- Stale docs found by evidence. With a repo connected, Cognivio compares the files each doc
+  cites with the repo every six hours and when an agent starts work. A doc needs review
+  when a cited file changed after the doc was verified, and stays current while they are
+  unchanged. The agent working on that code is asked to confirm, update or retire the doc.
+  Docs that cite no code are flagged after 180 days without verification. A person can
+  always use Verify.
+- A simple view, which opens on the docs list, and an advanced view with the Overview,
+  Graph, Insights, Repo and Project Docs. The choice is saved per browser.
+- A Projects page that lists every organization with its projects, and is where both are
+  created, renamed and deleted.
 - Insights: which docs agents read, which searches found nothing, and which docs agents
   rated unhelpful. The failed searches are your list of docs to write next.
 - Repo coverage and drift. Connect a read-only GitHub or GitLab token and Cognivio shows
@@ -121,7 +136,7 @@ has one Project Map, which is the page an agent reads first.
 - Project documentation. The agent writes a developer handbook (overview, architecture,
   setup) and the server stores each run as a snapshot you can diff. Agents never retrieve
   these, so they do not crowd the knowledge base.
-- Organizations, teams, roles and scoped API keys.
+- Organizations, projects, folders, roles and scoped API keys.
 - Single sign-on with OpenID Connect (Google Workspace, Okta, Entra ID, Keycloak and
   others), with an option to turn off password login for your email domains.
 - An admin console for users, organizations, security events and key revocation.

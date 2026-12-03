@@ -93,7 +93,8 @@ non-obvious, capture it with write_memory.
 - **Start here:** `prime_context` (index + most relevant docs in one call).
 - **Read:** `whoami`, `list_teams`, `read_map`, `search_memory`, `get_memory`, `get_related`.
 - **Write back:** `write_memory` (same title updates in place), `delete_memory`, `mark_helpful`
-  (rate whether a doc helped, feeds retrieval ranking).
+  (rate whether a doc helped, feeds retrieval ranking), `verify_memory` (settle a doc that
+  `prime_context` marked `needsReview`: confirm it after reading the changed files, or retire it).
 - **Maintain:** `knowledge_gaps`, `seed_plan` (one-shot plan to initialize/fill a KB from the repo),
   `setup_rule` (returns the always-on rule file for your editor),
   `check_drift` (this connector's version diffs your **local working tree**).
