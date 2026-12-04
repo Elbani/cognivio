@@ -1,4 +1,7 @@
 fastapi==0.163.0
+# fastapi pulls this in without an upper bound. 1.46.0 changed get_logger() and every request
+# then fails inside fastapi 0.163's telemetry (TypeError). Raise it together with fastapi.
+opentelemetry-api==1.45.3
 uvicorn[standard]==0.54.0
 motor==3.7.1
 pydantic-settings==2.11.0
