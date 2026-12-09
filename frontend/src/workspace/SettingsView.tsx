@@ -15,13 +15,14 @@ type Props = {
   onOrgUpdated: (org: Org) => void;
   onTeamUpdated: (team: Team) => void;
   onOpenHelp: () => void;
+  onOpenSpecGuide: () => void;
   onSignOut: () => void;
   docCount: number;
   onWiped: () => void;
 };
 
 export function SettingsView({
-  token, user, org, team, canManage, theme, onTheme, mode, onMode, onUserUpdated, onOrgUpdated, onTeamUpdated, onOpenHelp, onSignOut, docCount, onWiped
+  token, user, org, team, canManage, theme, onTheme, mode, onMode, onUserUpdated, onOrgUpdated, onTeamUpdated, onOpenHelp, onOpenSpecGuide, onSignOut, docCount, onWiped
 }: Props) {
   return (
     <div className="settings">
@@ -29,6 +30,7 @@ export function SettingsView({
       <PasswordSection token={token} />
       <AppearanceSection theme={theme} onTheme={onTheme} mode={mode} onMode={onMode} />
       {team && <TeamKbSection token={token} team={team} canManage={canManage} onTeamUpdated={onTeamUpdated} />}
+      {team && <SpecSection token={token} team={team} canManage={canManage} onTeamUpdated={onTeamUpdated} onGuide={onOpenSpecGuide} />}
       {org && <OrganizationSection token={token} org={org} canManage={canManage} onOrgUpdated={onOrgUpdated} />}
       {team && canManage && <DangerZoneSection token={token} team={team} docCount={docCount} onWiped={onWiped} />}
       <AboutSection onOpenHelp={onOpenHelp} onSignOut={onSignOut} />
@@ -145,6 +147,52 @@ function TeamKbSection({ token, team, canManage, onTeamUpdated }: {
         <span className="settings-hint">
           When on, docs an agent creates or updates land as <b>drafts</b>, hidden from agent retrieval until
           you approve them in the <b>Review</b> tab. Protects the KB from a confidently-wrong write.
+        </span>
+        {msg && <span className={`settings-msg ${msg.kind}`} style={{ marginTop: 8 }}>{msg.text}</span>}
+      </div>
+    </section>
+  );
+}
+
+// Spec driven development is a second way of working, so it is off until a project asks
+// for it. Off hides the Spec screens and keeps the spec tools out of the agent's tool list.
+function SpecSection({ token, team, canManage, onTeamUpdated, onGuide }: {
+  token: string; team: Team; canManage: boolean; onTeamUpdated: (t: Team) => void; onGuide: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const on = Boolean(team.specEnabled);
+
+  async function toggle(next: boolean) {
+    if (busy || !canManage || next === on) return;
+    setBusy(true); setMsg(null);
+    try {
+      onTeamUpdated(await apiRequest<Team>(`/api/teams/${team.id}`, { method: "PATCH", token, body: { specEnabled: next } }));
+      setMsg({ kind: "ok", text: next ? "On. Spec and Spec review are now in the menu." : "Off. The spec is hidden, not deleted." });
+    } catch (e) {
+      setMsg({ kind: "err", text: e instanceof Error ? e.message : "Could not save." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="settings-card" data-settings="spec">
+      <header>
+        <h2>Spec driven development</h2>
+        <p>{canManage ? `Write what ${team.name} must do, and have agents build and check against it.` : "You need an admin role to change this."}</p>
+      </header>
+      <div className="settings-field">
+        <label>For this project</label>
+        <div className="settings-segment">
+          <button className={!on ? "active" : ""} disabled={busy || !canManage} onClick={() => toggle(false)}>Off</button>
+          <button className={on ? "active" : ""} disabled={busy || !canManage} onClick={() => toggle(true)}>On</button>
+        </div>
+        <span className="settings-hint">
+          When on, the menu gets <b>Spec</b> (requirements with acceptance criteria, grouped into changes) and <b>Spec review</b>,
+          and connected agents get the tools to plan, build and verify against the spec. When off, none of that is shown to
+          people or to agents. Turning it off hides the spec and keeps it.{" "}
+          <button className="link" onClick={onGuide}>Step by step guide</button>
         </span>
         {msg && <span className={`settings-msg ${msg.kind}`} style={{ marginTop: 8 }}>{msg.text}</span>}
       </div>

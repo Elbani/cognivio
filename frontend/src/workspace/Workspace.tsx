@@ -21,8 +21,17 @@ import { SettingsView } from "./SettingsView";
 import { ConnectDialog } from "./ConnectDialog";
 import { Tour, TourStep } from "./Tour";
 import { ScopeMenu } from "./ScopeMenu";
+import { RequirementsView } from "./specs/RequirementsView";
+import { RequirementDetail } from "./specs/RequirementDetail";
+import { ChangesView } from "./specs/ChangesView";
+import { ReviewView as SpecReviewView, ReviewTab as SpecReviewTab } from "./SpecReviewView";
+import { Segments } from "./ui";
+import { CiSection, ExportSection, ImportSection, NotificationsSection, PolicySection, RunnerSection, SpecRolesSection, TrackerSection } from "./specs/sections";
+import { SetupChecklist } from "./Guide";
+import { NO_SPEC_RIGHTS, SPEC_ROLE_DOES, SPEC_ROLE_LABEL } from "../lib/specs";
+import type { Guide, GuideTarget, SpecMe } from "../lib/specs";
 
-type View = "overview" | "map" | "memories" | "graph" | "agents" | "insights" | "repo" | "projectdocs" | "members" | "trash" | "help" | "settings" | "review" | "projects";
+type View = "overview" | "map" | "memories" | "graph" | "agents" | "insights" | "repo" | "projectdocs" | "members" | "trash" | "help" | "settings" | "review" | "projects" | "spec" | "specreview";
 
 type DialogKind = "new-org" | "rename-org" | "new-team" | "rename-team" | "new-project";
 
@@ -44,6 +53,9 @@ const NAV: { id: View; label: string; glyph: string; advanced?: true }[] = [
   { id: "overview", label: "Overview", glyph: "▦", advanced: true },
   { id: "map", label: "Project Map", glyph: "◇" },
   { id: "memories", label: "Docs", glyph: "▤" },
+  // Spec driven development: what the product must do, and the check that the code does it.
+  { id: "spec", label: "Spec", glyph: "§" },
+  { id: "specreview", label: "Spec review", glyph: "✓" },
   { id: "graph", label: "Graph", glyph: "⬡", advanced: true },
   { id: "agents", label: "Agents", glyph: "⚿" },
   { id: "insights", label: "Insights", glyph: "◫", advanced: true },
@@ -53,7 +65,7 @@ const NAV: { id: View; label: string; glyph: string; advanced?: true }[] = [
 ];
 
 // Sections that can be restored from ?view= on refresh / deep-link.
-const VIEWS: View[] = ["overview", "map", "memories", "graph", "agents", "insights", "repo", "projectdocs", "members", "trash", "help", "settings", "review", "projects"];
+const VIEWS: View[] = ["overview", "map", "memories", "graph", "agents", "insights", "repo", "projectdocs", "members", "trash", "help", "settings", "review", "projects", "spec", "specreview"];
 
 export function Workspace({ token, user, ui = "terminal", selfHosted = false, contactEmail = null, onLogout, onUserUpdated }: { token: string; user: User | null; ui?: UserTheme; selfHosted?: boolean; contactEmail?: string | null; onLogout: () => void; onUserUpdated: (user: User) => void }) {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -133,6 +145,30 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
 
   const currentOrg = orgs.find((o) => o.id === orgId) ?? null;
   const currentTeam = teams.find((t) => t.id === teamId) ?? null;
+  const specOn = Boolean(currentTeam?.specEnabled);
+
+  // Spec screens (workspace/specs). Which tab and which requirement or change is open.
+  const [specTab, setSpecTab] = useState<"requirements" | "changes" | "setup">("requirements");
+  const [specRepoConnected, setSpecRepoConnected] = useState(false);
+  const [selectedReq, setSelectedReq] = useState<string | null>(null);
+  const [selectedChange, setSelectedChange] = useState<string | null>(null);
+  const [specReviewTab, setSpecReviewTab] = useState<SpecReviewTab>("inbox");
+  const [guide, setGuide] = useState<Guide | null>(null);
+  // The signed-in person's spec role here and what it allows (backend/app/specs/gate.py).
+  const [specMe, setSpecMe] = useState<SpecMe | null>(null);
+  const specCan = specMe?.can ?? NO_SPEC_RIGHTS;
+  // Open Help at one of its sections (the anchors in HelpView).
+  const openHelpAt = (anchor: string) => { goView("help"); setTimeout(() => document.getElementById(anchor)?.scrollIntoView(), 150); };
+  const openRequirement = (key: string) => { setSelectedChange(null); setSelectedReq(key); setSpecTab("requirements"); goView("spec"); };
+  const openChange = (name: string | null) => { setSelectedReq(null); setSelectedChange(name); setSpecTab("changes"); goView("spec"); };
+  function goTarget(t: GuideTarget) {
+    if (t.req) return openRequirement(t.req);
+    if (t.change) return openChange(t.change);
+    if (t.view === "review") { if (t.tab) setSpecReviewTab(t.tab as SpecReviewTab); return goView("specreview"); }
+    if (t.view === "spec") { setSelectedReq(null); setSelectedChange(null); setSpecTab(t.tab === "changes" ? "changes" : t.tab === "setup" ? "setup" : "requirements"); return goView("spec"); }
+    if (t.view === "settings") { setSelectedReq(null); setSelectedChange(null); setSpecTab("setup"); return goView("spec"); }
+    goView("spec");
+  }
   const canEdit = currentOrg ? currentOrg.role !== "viewer" : false;
   const canManage = currentOrg ? currentOrg.role === "owner" || currentOrg.role === "admin" : false;
 
@@ -173,6 +209,14 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
     setError("");
     refreshTeam(teamId);
   }, [teamId, teams, token]);
+
+  // The spec screens show a computed next step. Refetch it when they open.
+  useEffect(() => {
+    if (!teamId || !specOn || (view !== "spec" && view !== "specreview")) return;
+    apiRequest<Guide>(`/api/teams/${teamId}/guide`, { token }).then(setGuide).catch(() => setGuide(null));
+    apiRequest<SpecMe>(`/api/teams/${teamId}/specs/me`, { token }).then(setSpecMe).catch(() => setSpecMe(null));
+    apiRequest<{ connected: boolean }>(`/api/teams/${teamId}/repo`, { token }).then((r) => setSpecRepoConnected(r.connected)).catch(() => setSpecRepoConnected(false));
+  }, [teamId, view, token, specOn]);
 
   // close "new" menu on outside click
   useEffect(() => {
@@ -359,7 +403,7 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
   const shown: View = mode === "simple" && view === "overview" ? "memories" : view;
   const fullBleed = Boolean(selectedId) || shown === "graph" || shown === "map";
   const titleByView: Record<View, string> = {
-    projects: "Projects", overview: "Overview", map: "Project Map", memories: "Docs", graph: "Graph", agents: "Agents", insights: "Insights", repo: "Repo", projectdocs: "Project Docs", members: "Members", trash: "Trash", help: "Help & API", settings: "Settings", review: "Review"
+    projects: "Projects", overview: "Overview", map: "Project Map", memories: "Docs", graph: "Graph", agents: "Agents", insights: "Insights", repo: "Repo", projectdocs: "Project Docs", members: "Members", trash: "Trash", help: "Help & API", settings: "Settings", review: "Review", spec: "Spec", specreview: "Spec review"
   };
 
   const tourSteps: TourStep[] = [
@@ -419,7 +463,9 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
 
         <div className="ws-navlabel">Knowledge</div>
         {/* Simple view opens on the docs, so Docs leads its menu. */}
-        {(mode === "advanced" ? NAV : [...NAV.filter((n) => n.id === "memories"), ...NAV.filter((n) => !n.advanced && n.id !== "memories")]).map((n) => (
+        {(mode === "advanced" ? NAV : [...NAV.filter((n) => n.id === "memories"), ...NAV.filter((n) => !n.advanced && n.id !== "memories")])
+          // Spec and Spec review exist only in a project that turned spec driven development on.
+          .filter((n) => specOn || (n.id !== "spec" && n.id !== "specreview")).map((n) => (
           <button key={n.id} data-tour={`nav-${n.id}`} className={`ws-navitem${shown === n.id && !selectedId ? " active" : ""}`} onClick={() => goView(n.id)}>
             <span className="ico">{n.glyph}</span>{n.label}
             {n.id === "overview" && attentionCount > 0 && <span className="badge">{attentionCount}</span>}
@@ -537,8 +583,60 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
             <AgentsView token={token} orgId={orgId!} teams={teams} canManage={canManage} activity={activity} memories={memories} onOpen={openMemory} onConnect={() => setConnectOpen(true)} />
           ) : view === "insights" ? (
             <InsightsView token={token} orgId={orgId!} onView={goView} onOpen={openMemory} />
+          ) : (view === "spec" || view === "specreview") && !specOn ? (
+            // Reached by a link, in a project that does not use the spec.
+            <div className="ws-empty">
+              <h2>Spec driven development is off for this project</h2>
+              <p>With it on, you write what the product must do as requirements with acceptance criteria, an agent builds from them, and a second agent checks the result against them.</p>
+              {canManage ? <button className="ws-btn primary" onClick={() => goView("settings")}>Turn it on in Settings</button> : <p>A project admin can turn it on in Settings.</p>}
+              <p><button className="ws-linklike" onClick={() => openHelpAt("spec")}>Read the step by step guide</button></p>
+            </div>
+          ) : view === "spec" ? (
+            <>
+              {specMe && specMe.specRole !== "lead" && !selectedReq && !selectedChange && (
+                <div className="sp-myrole" data-spec-role={specMe.specRole}><b>Your spec role: {SPEC_ROLE_LABEL[specMe.specRole]}.</b> {SPEC_ROLE_DOES[specMe.specRole]}</div>
+              )}
+              {guide && !selectedReq && !selectedChange && specTab !== "setup" && <SetupChecklist guide={guide} onGo={goTarget} compact={guide.stage !== "empty"} />}
+              {!selectedReq && !selectedChange && (
+                <Segments items={[{ id: "requirements", label: "Requirements" }, { id: "changes", label: "Changes" }, { id: "setup", label: "Setup" }]} value={specTab} onChange={(t) => setSpecTab(t as "requirements" | "changes" | "setup")} />
+              )}
+              {selectedReq ? (
+                <RequirementDetail token={token} teamId={teamId!} reqKey={selectedReq} canEdit={specCan.write_spec} onOpenChange={openChange} onBack={() => setSelectedReq(null)} />
+              ) : specTab === "setup" && currentTeam ? (
+                // Where the spec comes from and how it is kept: import and export, the
+                // approvals a change needs, who is told, and test results from CI.
+                // minmax(0, 1fr): without it the column grows to the longest line of text in a
+                // card, and the cards run off the right edge of the page.
+                <div className="ws-grid" style={{ gap: 18, gridTemplateColumns: "minmax(0, 1fr)" }}>
+                  <RunnerSection token={token} orgId={orgId!} teamId={teamId!} canManage={canManage} />
+                  <SpecRolesSection token={token} orgId={orgId!} members={members} canManage={canManage}
+                    onChanged={() => apiRequest<Member[]>(`/api/orgs/${orgId}/members`, { token }).then(setMembers).catch(() => undefined)} />
+                  <ImportSection token={token} teamId={teamId!} canEdit={specCan.write_spec} repoConnected={specRepoConnected} />
+                  <PolicySection token={token} team={currentTeam} canManage={canManage} onTeamUpdated={(t) => setTeams((c) => c.map((x) => (x.id === t.id ? t : x)))} />
+                  <CiSection token={token} teamId={teamId!} />
+                  <NotificationsSection token={token} team={currentTeam} canManage={canManage} onTeamUpdated={(t) => setTeams((c) => c.map((x) => (x.id === t.id ? t : x)))} />
+                  <TrackerSection token={token} teamId={teamId!} canManage={canManage} />
+                  <ExportSection token={token} teamId={teamId!} />
+                </div>
+              ) : specTab === "changes" ? (
+                <ChangesView token={token} teamId={teamId!} can={specCan} requiredApprovals={currentTeam?.requiredApprovals ?? 0} currentUserId={user?.id ?? null}
+                  selected={selectedChange} onSelect={(n) => setSelectedChange(n)} onOpenRequirement={openRequirement}
+                  onSetupRunner={() => { setSelectedChange(null); setSpecTab("setup"); }} />
+              ) : (
+                <RequirementsView token={token} teamId={teamId!} canEdit={specCan.write_spec} guide={guide} onGoTarget={goTarget} onOpen={openRequirement}
+                  onSetup={() => setSpecTab("setup")} onOpenChange={openChange} onOpenLearn={() => goView("help")} />
+              )}
+            </>
+          ) : view === "specreview" ? (
+            <SpecReviewView token={token} teamId={teamId!} can={specCan} requiredApprovals={currentTeam?.requiredApprovals ?? 0} guide={guide} activity={activity}
+              tab={specReviewTab} onTab={setSpecReviewTab} onGoTarget={goTarget} onOpenRequirement={openRequirement} onOpenChange={openChange} />
           ) : view === "repo" ? (
-            <RepoView token={token} teamId={teamId!} canManage={canManage} onOpen={openMemory} />
+            <RepoView token={token} teamId={teamId!} canManage={canManage} canEdit={canEdit} onOpen={openMemory}
+              reviewOn={Boolean(currentTeam?.reviewLessons)} onGuide={() => openHelpAt("review-lessons")}
+              onReviewOn={async (on) => {
+                const t = await apiRequest<Team>(`/api/teams/${teamId}`, { method: "PATCH", token, body: { reviewLessons: on } });
+                setTeams((c) => c.map((x) => (x.id === t.id ? t : x)));
+              }} />
           ) : view === "projectdocs" ? (
             <ProjectDocsView token={token} teamId={teamId!} />
           ) : view === "members" ? (
@@ -554,13 +652,14 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
               onDeleteProject={deleteProject}
             />
           ) : view === "help" ? (
-            <HelpView />
+            <HelpView teamId={teamId} teamName={currentTeam?.name ?? null} />
           ) : view === "settings" ? (
             <SettingsView
               token={token} user={user} org={currentOrg} team={currentTeam} canManage={canManage}
               theme={theme} onTheme={setTheme} mode={mode} onMode={setMode} onUserUpdated={onUserUpdated}
               onOrgUpdated={(o) => setOrgs((c) => c.map((x) => (x.id === o.id ? o : x)).sort(byName))}
               onTeamUpdated={(t) => setTeams((c) => c.map((x) => (x.id === t.id ? t : x)).sort(byName))}
+              onOpenSpecGuide={() => openHelpAt("spec")}
               onOpenHelp={() => goView("help")} onSignOut={onLogout}
               docCount={memories.length} onWiped={() => { if (teamId) { refreshTeam(teamId); loadTrash(); } }}
             />

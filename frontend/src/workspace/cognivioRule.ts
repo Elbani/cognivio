@@ -27,7 +27,17 @@ docs in the body with [[Exact Title]].
 Keep the docs honest. When prime_context marks a doc needsReview, settle it once you have
 read the code it describes: verify_memory if it is still accurate, write_memory with the
 same title if it is out of date. Periodically run check_drift and do the same for the
-docs it lists.`;
+docs it lists.
+
+Learn from review. When prime_context returns reviewFeedback, call review_feedback once
+your task is done: turn each comment that states a rule into a lesson (or add it to the
+doc that covers it) and settle it with settle_review_comment; dismiss the rest.
+
+Follow the spec. When prime_context returns requirements, read their criteria before you
+change code and build nothing listed under nonGoals. Before you open a pull request, call
+verify_plan with the files you changed and record an honest verdict per requirement with
+record_verification. If the spec is unclear or two requirements conflict, call
+ask_questions instead of guessing.`;
 
 const TOOL_FILES: Record<Tool, string> = {
   claude: "CLAUDE.md",

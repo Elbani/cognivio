@@ -14,8 +14,9 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 from fastapi.staticfiles import StaticFiles
 
-from app.api import activity, admin, agent, apikeys, appearance, auth, folders, insights, maps, memories, orgs, project_docs, repos, sso
+from app.api import activity, admin, agent, apikeys, appearance, auth, folders, insights, maps, memories, orgs, project_docs, repos, review_comments, sso
 from app.core.config import settings
+from app.specs import agent_api as spec_agent_api, api as spec_api, builds as spec_builds, integrations_api as spec_integrations_api
 from app.core.embeddings import warm as warm_embeddings
 from app.api.repos import BACKGROUND_SYNC, drift_sweep_loop
 from app.db.database import get_db, lifespan as db_lifespan
@@ -121,6 +122,11 @@ app.include_router(agent.router)
 app.include_router(activity.router)
 app.include_router(insights.router)
 app.include_router(repos.router)
+app.include_router(review_comments.router)
+app.include_router(spec_api.router)
+app.include_router(spec_agent_api.router)
+app.include_router(spec_integrations_api.router)
+app.include_router(spec_builds.router)
 app.include_router(project_docs.router)
 app.include_router(admin.router)
 app.include_router(sso.router)
@@ -150,6 +156,22 @@ async def health() -> Response:
 connector_dir = Path(settings.connector_dir)
 if connector_dir.exists():
     app.mount("/connector", StaticFiles(directory=connector_dir), name="connector")
+
+
+# --- Spec runner download ---
+# The runner is one Python file a team runs next to its code (see runner/README.md). It is
+# handed out by the server, like the connector, so a hosted user needs nothing but the URL.
+_runner_file = next(
+    (p for p in (Path(settings.runner_dir) / "cognivio_runner.py", Path(__file__).resolve().parents[2] / "runner" / "cognivio_runner.py") if p.is_file()),
+    None,
+)
+
+
+@app.get("/runner/cognivio_runner.py")
+async def runner_download() -> Response:
+    if _runner_file is None:
+        return JSONResponse({"detail": "The runner is not available on this server."}, status_code=404)
+    return FileResponse(_runner_file, media_type="text/x-python", filename="cognivio_runner.py")
 
 
 @app.get("/api/connector")

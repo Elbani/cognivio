@@ -49,3 +49,7 @@ class ApiScope(str, Enum):
     memory_read = "memory:read"
     memory_write = "memory:write"
     map_read = "map:read"
+    # Spec layer (app/specs). A key with memory:read / memory:write also passes these,
+    # see app.api.agent.require_scope, so one key covers the knowledge base and the spec.
+    spec_read = "spec:read"
+    spec_write = "spec:write"

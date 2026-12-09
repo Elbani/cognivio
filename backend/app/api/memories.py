@@ -85,6 +85,7 @@ def memory_out(m: dict) -> MemoryOut:
         verifiedVia=m.get("verifiedVia"),
         verifiedByKey=m.get("verifiedByKey"),
         freshness=freshness_of(m),
+        fromReview=m.get("fromReview") or [],
         createdBy=m.get("createdBy"),
         updatedBy=m.get("updatedBy"),
         createdAt=m["createdAt"],

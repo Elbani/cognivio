@@ -23,6 +23,7 @@ from app.api.memories import (
 )
 from app.api.orgs import team_out
 from app.api.repos import BACKGROUND_SYNC, coverage_report, maybe_sync_team_drift
+from app.core.review_feedback import waiting_for_context
 from app.core.freshness import freshness_of
 from app.core.embeddings import cosine, embed_and_store, embed_query
 from app.api.project_docs import (
@@ -112,8 +113,15 @@ async def agent_context(
 AgentCtx = Annotated[AgentContext, Depends(agent_context)]
 
 
+# A knowledge-base scope also grants the matching spec scope.
+_IMPLIED_SCOPES = {
+    ApiScope.spec_read.value: ApiScope.memory_read.value,
+    ApiScope.spec_write.value: ApiScope.memory_write.value,
+}
+
+
 def require_scope(ctx: AgentContext, *allowed: ApiScope) -> None:
-    if not any(s.value in ctx.scopes for s in allowed):
+    if not any(s.value in ctx.scopes or _IMPLIED_SCOPES.get(s.value) in ctx.scopes for s in allowed):
         raise HTTPException(status_code=403, detail="API key lacks required scope")
 
 
@@ -481,6 +489,7 @@ async def context_pack(
     db: Db,
     q: str = Query(..., min_length=2, description="The task or question to gather context for"),
     limit: int = Query(default=6, ge=1, le=15),
+    files: str = Query(default="", description="Comma-separated repo paths the task will touch, if known"),
 ) -> dict:
     """One call that returns everything needed to start a task: the index map(s)
     for orientation plus the most relevant full docs. Replaces the
@@ -605,10 +614,29 @@ async def context_pack(
                 "Skip a doc you did not actually check."
             ),
         }
+    # Projects this answer is about: the key's own project, or those of the docs returned.
+    task_teams = (
+        [ctx.restricted_team_id] if ctx.restricted_team_id is not None
+        else sorted({m["teamId"] for _, m in top_docs if m.get("teamId")} | {m["teamId"] for m in top_maps})
+    )
+    if not task_teams:
+        # Nothing matched (an empty project, or a task no doc covers). An organization with
+        # one project still has an obvious answer; with several, the task could be any.
+        only = [t["_id"] async for t in db.teams.find({"orgId": ctx.org_id}, {"_id": 1}).limit(2)]
+        task_teams = only if len(only) == 1 else []
+    # Review comments waiting to become lessons. Only a key that can write is asked.
+    if ApiScope.memory_write.value in ctx.scopes:
+        task_text = q + " " + " ".join((m.get("content") or "") for _, m in top_docs)
+        feedback = await waiting_for_context(db, task_teams, task_text)
+        if feedback:
+            result["reviewFeedback"] = feedback
+    # The spec: requirements this task touches, with their acceptance criteria. Present
+    # only in a project that has a spec, so a project without one pays nothing.
+    await _add_spec_context(db, ctx, result, q, [f.strip() for f in files.split(",") if f.strip()], task_teams)
     # Agent activity is the sign that work is going on: re-check this project's docs
     # against the repo in the background, at most once per interval.
     if BACKGROUND_SYNC:
-        for tid in {m.get("teamId") for _, m in top_docs if m.get("teamId")}:
+        for tid in task_teams:
             await maybe_sync_team_drift(db, tid)
     # Not initialized = there's no Project Map (the entry-point doc). When that's the
     # case, have the agent OFFER to initialize before doing the work, then build on it.
@@ -627,6 +655,61 @@ async def context_pack(
 
     await _audit(db, ctx, "context.pack", query=q, resultCount=len(top_docs))
     return result
+
+
+async def _add_spec_context(
+    db: AsyncIOMotorDatabase, ctx: AgentContext, result: dict, q: str, files: list[str], task_teams: list[str],
+) -> None:
+    """Add the spec layer's part of a prime_context answer (app/specs): matching
+    requirements, what the team decided not to build, corrective tasks, open questions
+    and specs that are ready to be built."""
+    from app.specs.service import relevant_requirements
+    from app.specs.workflow import list_tasks
+
+    team_id = ctx.restricted_team_id
+    if team_id is None:
+        # An org-wide key: use the project of the docs returned, or the only project.
+        if len(task_teams) == 1:
+            team_id = task_teams[0]
+        else:
+            teams = [t async for t in db.teams.find({"orgId": ctx.org_id}, {"_id": 1})]
+            team_id = teams[0]["_id"] if len(teams) == 1 else None
+    if team_id is None or not await db.teams.count_documents({"_id": team_id, "orgId": ctx.org_id, "specEnabled": True}, limit=1):
+        return  # spec driven development is off for this project (app/specs/gate.py)
+    scope = {"orgId": ctx.org_id, "teamId": team_id}
+    total = await db.requirements.count_documents({**scope, "status": {"$ne": "removed"}})
+    if total == 0:
+        return
+    reqs = await relevant_requirements(db, team_id, ctx.org_id, q, files, 6)
+    non_goals: list[str] = []
+    for r in reqs:
+        for g in r.get("nonGoals") or []:
+            if g not in non_goals:
+                non_goals.append(g)
+    if team_id and reqs:
+        keys = [r["key"] for r in reqs]
+        async for c in db.changes.find(
+            {"teamId": team_id, "status": {"$in": ["proposed", "in_progress"]}, "deltas.key": {"$in": keys}}, {"nonGoals": 1}
+        ):
+            for g in c.get("nonGoals") or []:
+                if g not in non_goals:
+                    non_goals.append(g)
+    result["specTeamId"] = team_id
+    result["requirements"] = [
+        {**{k: r[k] for k in ("key", "title", "statement", "criteria", "citedPaths", "status", "lastVerdict", "score")},
+         **({"nonGoals": r["nonGoals"]} if r.get("nonGoals") else {})}
+        for r in reqs
+    ]
+    result["nonGoals"] = non_goals
+    result["requirementTotal"] = total
+    result["correctiveTasks"] = (await list_tasks(db, team_id, open_only=True, kind="corrective"))[:10] if team_id else []
+    result["openQuestions"] = await db.spec_questions.count_documents({"teamId": team_id, "status": "open"}) if team_id else 0
+    result["hint"] += (
+        " This project has a spec. Read each requirement's criteria before changing code and do not build "
+        "anything listed under nonGoals. Corrective tasks come first: a reviewer decided the spec is right and "
+        "the code must change (claim_task before starting). When the change is ready, call verify_plan with the "
+        "changed files and post verdicts with record_verification."
+    )
 
 
 # --- Insights: knowledge gaps (turns failed lookups into a doc backlog) ---

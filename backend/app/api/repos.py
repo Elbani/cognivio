@@ -28,12 +28,14 @@ from app.repo_providers import (
     compute_coverage,
     last_commit_dates,
     list_tree,
+    merged_review_threads,
     referenced_files,
     verify_and_default_branch,
     web_file_url,
 )
 
 from app.core.freshness import REASON_CODE_CHANGED, REVIEW_NEEDED
+from app.core.review_feedback import STATE_NEW
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +68,9 @@ def _status(repo: dict | None) -> dict:
         # When the docs were last compared with the repo, and the error if that failed.
         "driftSyncedAt": repo.get("driftSyncedAt"),
         "driftSyncError": repo.get("driftSyncError"),
+        # The same for review comments on merged pull requests.
+        "reviewSyncedAt": repo.get("reviewSyncedAt"),
+        "reviewSyncError": repo.get("reviewSyncError"),
     }
 
 
@@ -77,6 +82,15 @@ def _cfg(repo: dict) -> dict:
         "defaultBranch": repo.get("defaultBranch"),
         "token": decrypt_secret(repo["token"]),
     }
+
+
+# Names the spec layer (app/specs) uses. A project has one repo here, so the list has
+# at most one row.
+repo_cfg = _cfg
+
+
+async def team_repos(db, team_id: str) -> list[dict]:
+    return [r async for r in db.repos.find({"teamId": team_id}).sort("projectPath", 1)]
 
 
 async def _validate_base_url(base_url: str) -> str:
@@ -107,6 +121,12 @@ async def _validate_base_url(base_url: str) -> str:
                 status_code=400, detail="baseUrl resolves to a disallowed internal address."
             )
     return base_url.rstrip("/")
+
+
+async def ensure_public_url(url: str) -> None:
+    """Refuse a URL the server would later call if it points inside the network. Used for
+    every address a customer can store: repo hosts, webhooks, self-hosted Git servers."""
+    await _validate_base_url(url)
 
 
 @router.get("/teams/{team_id}/repo")
@@ -168,6 +188,9 @@ async def disconnect_repo(ctx: TeamCtx, db: Db) -> None:
     await db.memories.update_many(
         {"teamId": ctx.team_id, "review.reason": REASON_CODE_CHANGED}, {"$unset": {"review": ""}}
     )
+    # Review comments nobody has looked at yet go with the repo. Settled ones stay: they
+    # are the record of where a lesson came from.
+    await db.review_comments.delete_many({"teamId": ctx.team_id, "state": STATE_NEW})
 
 
 async def coverage_report(db, repo: dict, team_id: str) -> dict:
@@ -300,6 +323,47 @@ async def sync_team_drift(db, repo: dict, team_id: str) -> dict:
     return {"docs": len(docs), "needsReview": flagged, "cleared": cleared, "current": current}
 
 
+# --- Review comments: queue what reviewers said on merged pull requests ---
+
+# The first sync of a project looks this far back.
+REVIEW_LOOKBACK = timedelta(days=30)
+
+
+async def sync_review_comments(db, repo: dict, team_id: str) -> dict:
+    """Read the review comments of pull requests merged since the last sync and queue
+    the new ones as candidate lessons (state "new"). A comment already in the queue is
+    left as it is, so a settled one never comes back. Raises RepoError when the Git host
+    cannot be read; the cursor does not move in that case."""
+    now = datetime.now(timezone.utc)
+    since = repo.get("reviewSyncedThrough") or now - REVIEW_LOOKBACK
+    if since.tzinfo is None:
+        since = since.replace(tzinfo=timezone.utc)
+    threads, through = await merged_review_threads(_cfg(repo), since)
+    added = 0
+    for t in threads:
+        result = await db.review_comments.update_one(
+            {"teamId": team_id, "externalId": t["externalId"]},
+            {
+                "$setOnInsert": {
+                    "_id": str(ObjectId()),
+                    "orgId": repo["orgId"],
+                    "provider": repo["provider"],
+                    "state": STATE_NEW,
+                    "memoryId": None,
+                    "fetchedAt": now,
+                    **t,
+                }
+            },
+            upsert=True,
+        )
+        added += 1 if result.upserted_id is not None else 0
+    await db.repos.update_one(
+        {"_id": repo["_id"]},
+        {"$set": {"reviewSyncedAt": now, "reviewSyncedThrough": through, "reviewSyncError": None}},
+    )
+    return {"threads": len(threads), "added": added}
+
+
 async def _sync_quietly(db, repo: dict, team_id: str) -> None:
     try:
         await sync_team_drift(db, repo, team_id)
@@ -307,6 +371,15 @@ async def _sync_quietly(db, repo: dict, team_id: str) -> None:
         await db.repos.update_one({"_id": repo["_id"]}, {"$set": {"driftSyncError": str(e)[:300]}})
     except Exception:  # noqa: BLE001 - a background check must never take the app down
         logger.exception("Drift sync failed for team %s", team_id)
+    # Review comments are read only for a project that asked for it (`reviewLessons`).
+    if not await db.teams.count_documents({"_id": team_id, "reviewLessons": True}, limit=1):
+        return
+    try:
+        await sync_review_comments(db, repo, team_id)
+    except RepoError as e:
+        await db.repos.update_one({"_id": repo["_id"]}, {"$set": {"reviewSyncError": str(e)[:300]}})
+    except Exception:  # noqa: BLE001
+        logger.exception("Review comment sync failed for team %s", team_id)
 
 
 _sync_tasks: set[asyncio.Task] = set()

@@ -35,6 +35,8 @@ RUN python -c "from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-smal
 COPY backend ./backend
 COPY --from=frontend-build /app/frontend/dist ./frontend/dist
 COPY --from=connector-build /dist ./connector
+# The spec runner, served as a download at /runner/cognivio_runner.py.
+COPY runner ./runner
 
 # /data is where a mounted volume keeps the generated JWT secret (JWT_SECRET_FILE). A new
 # named volume copies this directory's owner, so appuser can write to it.

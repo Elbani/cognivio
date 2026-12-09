@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     # Directory holding the built MCP connector wheel, served at /connector so users
     # can `pipx install <url>` without cloning the repo or publishing to PyPI.
     connector_dir: str = Field(default="/app/connector", alias="CONNECTOR_DIR")
+    # Where the spec runner script is, served as a download at /runner/cognivio_runner.py.
+    runner_dir: str = Field(default="/app/runner", alias="RUNNER_DIR")
     api_key_prefix: str = Field(default="ak_", alias="API_KEY_PREFIX")
 
     # Transactional email via Resend. Empty key = email disabled (sends are skipped,
@@ -67,6 +69,14 @@ class Settings(BaseSettings):
     # Where fastembed caches the ONNX model. The Docker build pre-downloads here so cold
     # starts (and offline runtimes) don't fetch it. Empty = fastembed's default location.
     embedding_cache_dir: str = Field(default="", alias="FASTEMBED_CACHE_PATH")
+
+    # GitHub App for the spec check on pull requests (app/specs/github_app.py). All empty
+    # means the integration is off. The private key is the PEM or its base64.
+    github_app_id: str = Field(default="", alias="GITHUB_APP_ID")
+    github_app_private_key: str = Field(default="", alias="GITHUB_APP_PRIVATE_KEY")
+    github_webhook_secret: str = Field(default="", alias="GITHUB_WEBHOOK_SECRET")
+    github_app_slug: str = Field(default="", alias="GITHUB_APP_SLUG")
+    github_api_base: str = Field(default="https://api.github.com", alias="GITHUB_API_BASE")
 
     model_config = SettingsConfigDict(env_file=("../.env", ".env"), extra="ignore")
 

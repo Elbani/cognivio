@@ -51,14 +51,14 @@ async def _delete(path: str) -> object:
 
 
 @mcp.tool()
-async def prime_context(query: str, limit: int = 6) -> object:
+async def prime_context(query: str, limit: int = 6, files: list[str] | None = None) -> object:
     """START HERE. One call that returns everything you need to begin a task:
     the knowledge-base index map(s) for orientation PLUS the most relevant
     docs as excerpts (with their file/class pointers and [[links]]) for your query. Prefer
     this over list_teams/read_map/search_memory/get_memory chains, it gathers
     the same context in a single round-trip. Pass a short description of the task,
     e.g. 'add a new federated endpoint' or 'how aggregation gates on calculation'."""
-    return await _get("/context", q=query, limit=limit)
+    return await _get("/context", q=query, limit=limit, files=",".join(files or []) or None)
 
 
 @mcp.tool()
@@ -194,6 +194,28 @@ async def verify_memory(
 
 
 @mcp.tool()
+async def review_feedback(team_id: str, limit: int = 10, path: str | None = None) -> object:
+    """Review comments from merged pull requests that are waiting to be turned into
+    lessons, with instructions. Call it when prime_context returns `reviewFeedback`, once
+    your task is done. Pass `path` to get only comments on files under a directory."""
+    return await _get(f"/teams/{team_id}/review-comments", limit=limit, path=path)
+
+
+@mcp.tool()
+async def settle_review_comment(
+    comment_id: str, outcome: str, memory_id: str | None = None, note: str | None = None,
+) -> object:
+    """Say what became of a review comment from review_feedback. outcome="captured": a
+    doc now holds its rule; pass that doc's id as memory_id (write or update the doc with
+    write_memory first). outcome="dismissed": it holds no rule that applies beyond its
+    pull request."""
+    return await _post(
+        f"/review-comments/{comment_id}/settle",
+        {"outcome": outcome, "memoryId": memory_id, "note": note},
+    )
+
+
+@mcp.tool()
 async def write_memory(
     team_id: str,
     title: str,
@@ -291,6 +313,268 @@ async def check_drift(team_id: str | None = None, repo_path: str = ".") -> objec
             "If a doc is fine as-is, open it and click Verify to clear the flag."
         ),
     }
+
+
+# --- Spec layer (app/specs): requirements, changes, verification ---
+
+
+_SPEC_ROOTS = ("openspec", "specs", ".kiro/specs", ".ai/sdd/specs")
+_SPEC_SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "dist", "build", "__pycache__"}
+
+
+def _local_spec_files(root: str, max_files: int = 300) -> list[dict]:
+    """Spec markdown under the known roots of a local checkout, as {path, content}."""
+    out: list[dict] = []
+    for rel_root in _SPEC_ROOTS:
+        base = os.path.join(root, rel_root)
+        if not os.path.isdir(base):
+            continue
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d not in _SPEC_SKIP_DIRS]
+            for fn in filenames:
+                if not (fn.endswith(".md") or fn == ".status"):
+                    continue
+                full = os.path.join(dirpath, fn)
+                rel = os.path.relpath(full, root).replace(os.sep, "/")
+                try:
+                    with open(full, encoding="utf-8") as fh:
+                        content = fh.read(2_000_000)
+                except (OSError, UnicodeDecodeError):
+                    continue
+                out.append({"path": rel, "content": content})
+                if len(out) >= max_files:
+                    return out
+    return out
+
+
+@mcp.tool()
+async def import_specs(team_id: str, repo_path: str = ".", source: str | None = None) -> object:
+    """Import this repo's spec files into the requirement store (requires spec:write).
+    Scans openspec/, specs/, .kiro/specs/, and .ai/sdd/specs/ under `repo_path` (call from the repo root):
+    OpenSpec specs and changes, Spec Kit spec.md/tasks.md, Kiro requirements.md/tasks.md,
+    or any markdown with '### Requirement:' sections. Idempotent: re-importing updates in
+    place and retires requirements that disappeared. Run it when onboarding a repo and
+    again whenever spec files change."""
+    root = os.path.abspath(repo_path)
+    files = _local_spec_files(root)
+    if not files:
+        return {"created": 0, "updated": 0, "skipped": [], "note": (
+            f"No spec files found under {root}/openspec, specs, .kiro/specs, or .ai/sdd/specs. Pass repo_path "
+            "to the repo root, or write specs in one of the supported layouts first."
+        )}
+    return await _post(f"/teams/{team_id}/specs/import", {"files": files, "source": source or f"local:{root}"})
+
+
+@mcp.tool()
+async def list_requirements(
+    team_id: str, query: str | None = None, status: str | None = None,
+    group: str | None = None, verdict: str | None = None, limit: int = 50,
+) -> object:
+    """Browse the team's requirements. Filter by free text, status (active | proposed |
+    removed), group (capability / feature), or last verdict (satisfied | contradicted |
+    unclear | none). Each has a stable key like 'auth/FR-003'."""
+    return await _get(
+        f"/teams/{team_id}/requirements", q=query, status=status, group=group, verdict=verdict, limit=limit,
+    )
+
+
+@mcp.tool()
+async def get_requirement(team_id: str, key: str) -> object:
+    """One requirement in full: statement, acceptance criteria, scenarios, cited files, and
+    its recent verification evidence."""
+    return await _get(f"/teams/{team_id}/requirements/{key}")
+
+
+@mcp.tool()
+async def verify_plan(
+    team_id: str, changed_files: list[str], description: str = "", change_name: str | None = None,
+) -> object:
+    """CALL BEFORE OPENING A PR. Returns the requirements this diff must be checked against:
+    every requirement that cites one of `changed_files`, plus the most relevant others for
+    `description`, each with acceptance criteria and the verdict protocol. Judge each against
+    the diff, then post verdicts with record_verification.
+    When the diff implements a spec change, pass its name as `change_name`: all of its
+    requirements are then in the plan, including new ones that cite no files yet."""
+    return await _get(f"/teams/{team_id}/verify-plan", files=",".join(changed_files), q=description, change=change_name)
+
+
+@mcp.tool()
+async def record_verification(
+    team_id: str, results: list[dict], changed_files: list[str] | None = None,
+    pr: str | None = None, commit: str | None = None, branch: str | None = None,
+) -> object:
+    """Store per-requirement verdicts for a diff (requires spec:write). `results` is a list
+    of {key, verdict, criterion?, evidence?, files?}; verdict is 'satisfied', 'contradicted',
+    or 'unclear'. Pass ALL changed files so unassessed requirements show as uncovered. Returns
+    a summary for the PR description and the next step for any contradiction."""
+    return await _post(f"/teams/{team_id}/verifications", {
+        "ref": {"pr": pr, "commit": commit, "branch": branch},
+        "results": results,
+        "changedFiles": changed_files or [],
+    })
+
+
+@mcp.tool()
+async def spec_coverage(team_id: str) -> object:
+    """How much of the spec has been verified: counts by status and verdict, per-group coverage,
+    and change counts."""
+    return await _get(f"/teams/{team_id}/specs/coverage")
+
+
+@mcp.tool()
+async def spec_report(team_id: str, days: int = 30) -> object:
+    """The loop's health: verdicts per PR, flag accept rate, requirements changed, never
+    verified, currently contradicted, changes merged, open work."""
+    return await _get(f"/teams/{team_id}/specs/report", days=days)
+
+
+@mcp.tool()
+async def propose_change(
+    team_id: str, name: str, title: str, summary: str = "",
+    requirements: list[dict] | None = None, tasks: list[str] | None = None, design: str | None = None,
+    non_goals: list[str] | None = None,
+) -> object:
+    """Propose a spec change (requires spec:write): a named bundle of requirement deltas plus
+    tasks. `requirements` items are {title, statement, criteria: [..], delta: 'added'|'modified'|
+    'removed', key?, group?}. Use 'modified' with an existing key when the code is right and
+    the spec must follow; 'added' for new behavior."""
+    return await _post(f"/teams/{team_id}/changes", {
+        "name": name, "title": title, "summary": summary, "design": design, "nonGoals": non_goals or [],
+        "requirements": requirements or [], "tasks": tasks or [],
+    })
+
+
+@mcp.tool()
+async def list_changes(team_id: str, status: str | None = None) -> object:
+    """List proposed / in-progress / merged / archived changes with their deltas, tasks, and PRs."""
+    return await _get(f"/teams/{team_id}/changes", status=status)
+
+
+@mcp.tool()
+async def analyze_change(team_id: str, change_name: str) -> object:
+    """CHALLENGE A CHANGE BEFORE WRITING CODE. Returns its requirement deltas, the baseline
+    text they modify, deterministic lint findings (missing criteria, vague words, unresolved
+    markers, weak modals, no file pointers), and the questions already asked. Then write the
+    clarifying questions a product owner must answer and post them with ask_questions."""
+    return await _get(f"/teams/{team_id}/changes/{change_name}/analysis")
+
+
+@mcp.tool()
+async def ask_questions(team_id: str, questions: list[dict]) -> object:
+    """Post clarifying questions for a human to answer (requires spec:write). Each item is
+    {question, options?: [..], changeName?, requirementKey?}. Keep each to one decision with
+    2 to 4 concrete options. Poll list_questions(status='answered') before implementing."""
+    return await _post(f"/teams/{team_id}/questions", {"questions": questions})
+
+
+@mcp.tool()
+async def list_questions(team_id: str, status: str | None = None, change_name: str | None = None) -> object:
+    """Clarifying questions and their answers. status: open | answered | dismissed."""
+    return await _get(f"/teams/{team_id}/questions", status=status, change=change_name)
+
+
+@mcp.tool()
+async def list_tasks(team_id: str, open_only: bool = True, kind: str | None = None) -> object:
+    """Tasks across live changes, corrective ones first (a reviewer decided the spec is right
+    and the code must change). kind: plan | corrective. Claim one with claim_task first."""
+    return await _get(f"/teams/{team_id}/tasks", open=open_only, kind=kind)
+
+
+@mcp.tool()
+async def add_task(team_id: str, change_name: str, text: str, requirement_keys: list[str] | None = None, kind: str = "plan") -> object:
+    """Add a task to a change (requires spec:write), citing the requirement keys it implements."""
+    return await _post(f"/teams/{team_id}/changes/{change_name}/tasks", {"text": text, "requirementKeys": requirement_keys or [], "kind": kind})
+
+
+@mcp.tool()
+async def claim_task(team_id: str, change_name: str, task_id: str) -> object:
+    """Claim a task before working on it (requires spec:write) so parallel agents do not collide."""
+    return await _post(f"/teams/{team_id}/changes/{change_name}/tasks/{task_id}", {"action": "claim"})
+
+
+@mcp.tool()
+async def complete_task(team_id: str, change_name: str, task_id: str, note: str | None = None) -> object:
+    """Mark a task done (requires spec:write), only after its requirements verified as satisfied."""
+    return await _post(f"/teams/{team_id}/changes/{change_name}/tasks/{task_id}", {"action": "complete", "note": note})
+
+
+@mcp.tool()
+async def release_task(team_id: str, change_name: str, task_id: str, note: str | None = None) -> object:
+    """Hand a claimed task back unfinished (requires spec:write), with a note on where it stands."""
+    return await _post(f"/teams/{team_id}/changes/{change_name}/tasks/{task_id}", {"action": "release", "note": note})
+
+
+@mcp.tool()
+async def open_reconciliations(team_id: str) -> object:
+    """Contradictions awaiting a human decision (code is right, or spec is right). Read-only
+    for agents: surface them to the user, never resolve them yourself."""
+    return await _get(f"/teams/{team_id}/reconciliations", status="open")
+
+
+@mcp.tool()
+async def draft_change(team_id: str, description: str, group: str | None = None) -> object:
+    """DRAFT A SPEC CHANGE FROM A DESCRIPTION. Returns the related existing requirements
+    (modify them rather than duplicate), the writing rules, and the calls to make. You do the
+    drafting, then call propose_change and ask_questions as the protocol says."""
+    return await _get(f"/teams/{team_id}/draft-plan", description=description, group=group)
+
+
+@mcp.tool()
+async def extract_requirements(team_id: str) -> object:
+    """BOOTSTRAP A REPO THAT HAS NO SPECS. Returns the protocol for turning the README, docs,
+    and tests into candidate requirements. Read the files, then propose_change once (name
+    'extracted-requirements') and ask_questions for ambiguities."""
+    return await _get(f"/teams/{team_id}/extract-plan")
+
+
+@mcp.tool()
+async def export_specs(team_id: str, format: str = "openspec", write_to: str | None = None) -> object:
+    """Get the live spec as files (OpenSpec layout by default, or 'markdown'). If `write_to`
+    is a directory, the files are written there directly; otherwise they are returned for you
+    to write. Commit them so the repository stays the source of truth."""
+    data = await _get(f"/teams/{team_id}/specs/export", format=format)
+    if write_to and isinstance(data, dict):
+        root = os.path.abspath(write_to)
+        written = []
+        for f in data.get("files", []):
+            full = os.path.join(root, f["path"])
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8") as fh:
+                fh.write(f["content"])
+            written.append(f["path"])
+        return {"written": written, "root": root}
+    return data
+
+
+@mcp.tool()
+async def record_test_results(
+    team_id: str, results: list[dict], changed_files: list[str] | None = None,
+    pr: str | None = None, commit: str | None = None, branch: str | None = None,
+) -> object:
+    """Post test outcomes as evidence (requires spec:write). `results` is a list of {test,
+    status: passed|failed|skipped, message?}. Tests map to requirements through cited tests
+    or a requirement key in the test name. Recorded as actor 'ci'."""
+    return await _post(f"/teams/{team_id}/test-results", {
+        "ref": {"pr": pr, "commit": commit, "branch": branch}, "results": results, "changedFiles": changed_files or [],
+    })
+
+
+@mcp.tool()
+async def comment_on_change(team_id: str, change_name: str, body: str, requirement_key: str | None = None) -> object:
+    """Leave a review comment on a change (requires spec:write), optionally tied to one requirement key."""
+    return await _post(f"/teams/{team_id}/changes/{change_name}/comments", {"body": body, "requirementKey": requirement_key})
+
+
+@mcp.tool()
+async def list_comments(team_id: str, change_name: str) -> object:
+    """The review thread on a change, oldest first."""
+    return await _get(f"/teams/{team_id}/changes/{change_name}/comments")
+
+
+@mcp.tool()
+async def requirement_history(team_id: str, key: str) -> object:
+    """Revisions of a requirement, newest first, each with a diff and the write that caused it."""
+    return await _get(f"/teams/{team_id}/requirements/{key}/history")
 
 
 def main() -> None:

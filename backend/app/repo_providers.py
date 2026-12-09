@@ -188,6 +188,42 @@ def _parse_iso(value: str | None) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+parse_iso = _parse_iso  # public name, used by the spec layer
+
+
+async def fetch_file(cfg: dict, path: str, max_bytes: int = 2_000_000) -> str | None:
+    """Raw text of one file on the default branch, or None if missing/too large/binary.
+    Used by the spec importer to pull spec markdown from a connected repo."""
+    branch = cfg.get("defaultBranch") or "main"
+    async with httpx.AsyncClient(timeout=30.0, headers=_headers(cfg)) as c:
+        try:
+            if cfg["provider"] == "github":
+                r = await c.get(
+                    f"{_api_base(cfg)}/repos/{cfg['projectPath']}/contents/{quote(path)}",
+                    params={"ref": branch},
+                    headers={"Accept": "application/vnd.github.raw+json"},
+                )
+            else:
+                r = await c.get(
+                    f"{_api_base(cfg)}/projects/{_gl_project(cfg)}/repository/files/{quote(path, safe='')}/raw",
+                    params={"ref": branch},
+                )
+        except httpx.HTTPError as e:
+            raise RepoError(f"Could not reach the Git host: {e}") from e
+    if r.status_code == 404:
+        return None
+    if r.status_code in (401, 403):
+        raise RepoError("Access denied while reading a spec file.")
+    if r.status_code >= 400:
+        raise RepoError(f"Git host error {r.status_code} reading {path}.")
+    if len(r.content) > max_bytes:
+        return None
+    try:
+        return r.content.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
 async def last_commit_dates(cfg: dict, paths: list[str], cap: int = 60) -> dict[str, datetime]:
     """Last-commit timestamp per path (capped), for comparing against doc lastVerifiedAt."""
     branch = cfg.get("defaultBranch") or "main"
@@ -216,3 +252,144 @@ async def last_commit_dates(cfg: dict, paths: list[str], cap: int = 60) -> dict[
             if dt:
                 out[path] = dt
     return out
+
+
+# --- Review comments on merged pull requests ---
+#
+# A reviewer correcting a change is the team saying "we do not do it this way here".
+# These functions read those comments so Cognivio can queue them as candidate lessons
+# (app/api/repos.py `sync_review_comments`). Only merged pull requests are read: a merge
+# is the sign the discussion is over.
+
+# Shorter than this, a comment is a nit or an acknowledgement, not a rule.
+REVIEW_MIN_CHARS = 20
+REVIEW_BODY_MAX = 2000
+REVIEW_HUNK_MAX = 1200
+REVIEW_MAX_REPLIES = 5
+_SUGGESTION_RE = re.compile(r"```suggestion.*?```", re.S)
+
+
+def _is_bot(name: str | None, kind: str | None = None, flag: bool = False) -> bool:
+    name = (name or "").lower()
+    return flag or kind == "Bot" or name.endswith("[bot]") or name.endswith("-bot") or name.startswith("project_")
+
+
+def _keep_thread(body: str, author: str | None, pr_author: str | None, bot: bool) -> bool:
+    """Whether a thread's first comment can hold a rule: written by a human reviewer
+    (not a bot, not the author annotating their own change) and long enough to say
+    something once any suggested-change block is removed."""
+    if bot or not author or author == pr_author:
+        return False
+    return len(_SUGGESTION_RE.sub("", body or "").strip()) >= REVIEW_MIN_CHARS
+
+
+def github_threads(pr: dict, comments: list[dict]) -> list[dict]:
+    """Group a pull request's inline review comments into threads (first comment plus
+    replies) and keep the ones worth queueing. Pure, so it is unit tested."""
+    pr_author = (pr.get("user") or {}).get("login")
+    roots: dict[int, dict] = {}
+    for c in sorted(comments, key=lambda c: c.get("created_at") or ""):
+        user = c.get("user") or {}
+        parent = c.get("in_reply_to_id")
+        if parent is not None:
+            root = roots.get(parent)
+            if root is not None and len(root["replies"]) < REVIEW_MAX_REPLIES:
+                root["replies"].append({"author": user.get("login"), "body": (c.get("body") or "")[:600]})
+            continue
+        if not _keep_thread(c.get("body") or "", user.get("login"), pr_author, _is_bot(user.get("login"), user.get("type"))):
+            continue
+        roots[c["id"]] = {
+            "externalId": f"github:{c['id']}",
+            "prNumber": pr["number"],
+            "prTitle": (pr.get("title") or "")[:200],
+            "prUrl": pr.get("html_url"),
+            "mergedAt": _parse_iso(pr.get("merged_at")),
+            "url": c.get("html_url"),
+            "path": c.get("path"),
+            "line": c.get("line") or c.get("original_line"),
+            "body": (c.get("body") or "")[:REVIEW_BODY_MAX],
+            "author": user.get("login"),
+            "diffHunk": (c.get("diff_hunk") or "")[-REVIEW_HUNK_MAX:],
+            "replies": [],
+            "commentedAt": _parse_iso(c.get("created_at")),
+        }
+    return list(roots.values())
+
+
+def gitlab_threads(mr: dict, discussions: list[dict]) -> list[dict]:
+    """The GitLab counterpart of `github_threads`: one thread per discussion whose first
+    note is an inline diff note by a human reviewer."""
+    mr_author = (mr.get("author") or {}).get("username")
+    out: list[dict] = []
+    for d in discussions:
+        notes = [n for n in d.get("notes") or [] if not n.get("system")]
+        if not notes or notes[0].get("type") != "DiffNote":
+            continue
+        first = notes[0]
+        author = first.get("author") or {}
+        if not _keep_thread(first.get("body") or "", author.get("username"), mr_author, _is_bot(author.get("username"), flag=bool(author.get("bot")))):
+            continue
+        pos = first.get("position") or {}
+        out.append({
+            "externalId": f"gitlab:{first['id']}",
+            "prNumber": mr["iid"],
+            "prTitle": (mr.get("title") or "")[:200],
+            "prUrl": mr.get("web_url"),
+            "mergedAt": _parse_iso(mr.get("merged_at")),
+            "url": f"{mr.get('web_url')}#note_{first['id']}",
+            "path": pos.get("new_path") or pos.get("old_path"),
+            "line": pos.get("new_line") or pos.get("old_line"),
+            "body": (first.get("body") or "")[:REVIEW_BODY_MAX],
+            "author": author.get("username"),
+            "diffHunk": "",
+            "replies": [
+                {"author": (n.get("author") or {}).get("username"), "body": (n.get("body") or "")[:600]}
+                for n in notes[1 : 1 + REVIEW_MAX_REPLIES]
+            ],
+            "commentedAt": _parse_iso(first.get("created_at")),
+        })
+    return out
+
+
+_PR_ACCESS_HINT = (
+    "The token cannot read pull requests. GitHub fine-grained tokens need "
+    "'Pull requests: read'; GitLab tokens need read_api."
+)
+
+
+async def merged_review_threads(cfg: dict, since: datetime, max_prs: int = 20) -> tuple[list[dict], datetime]:
+    """Review threads from pull requests merged after `since`, oldest merge first, at
+    most `max_prs` pull requests per call. Returns the threads and the merge time of the
+    last pull request read, which the caller stores as the next `since`. Raises RepoError."""
+    async with httpx.AsyncClient(timeout=30.0, headers=_headers(cfg)) as c:
+        try:
+            if cfg["provider"] == "github":
+                base = f"{_api_base(cfg)}/repos/{cfg['projectPath']}"
+                r = await c.get(f"{base}/pulls", params={"state": "closed", "sort": "updated", "direction": "desc", "per_page": 100})
+            else:
+                base = f"{_api_base(cfg)}/projects/{_gl_project(cfg)}"
+                r = await c.get(
+                    f"{base}/merge_requests",
+                    params={"state": "merged", "updated_after": since.isoformat(), "order_by": "updated_at", "sort": "desc", "per_page": 100},
+                )
+            if r.status_code in (401, 403, 404):
+                raise RepoError(_PR_ACCESS_HINT)
+            if r.status_code >= 400:
+                raise RepoError(f"Could not list pull requests (HTTP {r.status_code}).")
+            merged = [(p, _parse_iso(p.get("merged_at"))) for p in r.json()]
+            merged = sorted(((p, at) for p, at in merged if at and at > since), key=lambda x: x[1])[:max_prs]
+
+            threads: list[dict] = []
+            through = since
+            for pr, merged_at in merged:
+                if cfg["provider"] == "github":
+                    rc = await c.get(f"{base}/pulls/{pr['number']}/comments", params={"per_page": 100})
+                else:
+                    rc = await c.get(f"{base}/merge_requests/{pr['iid']}/discussions", params={"per_page": 100})
+                if rc.status_code >= 400:
+                    raise RepoError(f"Could not read review comments (HTTP {rc.status_code}).")
+                threads += github_threads(pr, rc.json()) if cfg["provider"] == "github" else gitlab_threads(pr, rc.json())
+                through = merged_at
+            return threads, through
+        except httpx.HTTPError as e:
+            raise RepoError(f"Could not reach the Git host: {e}") from e

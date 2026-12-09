@@ -95,6 +95,13 @@ non-obvious, capture it with write_memory.
 - **Write back:** `write_memory` (same title updates in place), `delete_memory`, `mark_helpful`
   (rate whether a doc helped, feeds retrieval ranking), `verify_memory` (settle a doc that
   `prime_context` marked `needsReview`: confirm it after reading the changed files, or retire it).
+- **Learn from review:** `review_feedback` (review comments from merged pull requests that are
+  waiting to become lessons) and `settle_review_comment` (captured in a doc, or dismissed).
+- **Spec** (for a project with spec driven development turned on): `list_requirements`,
+  `get_requirement`, `propose_change`, `ask_questions`, `list_tasks`, `claim_task`, `complete_task`,
+  `verify_plan` (the requirements a diff must be checked against) and `record_verification`
+  (a verdict per requirement), among others. The hosted endpoint lists these only to a key that
+  can reach such a project; this local connector always lists them.
 - **Maintain:** `knowledge_gaps`, `seed_plan` (one-shot plan to initialize/fill a KB from the repo),
   `setup_rule` (returns the always-on rule file for your editor),
   `check_drift` (this connector's version diffs your **local working tree**).

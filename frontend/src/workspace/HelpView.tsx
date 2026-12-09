@@ -6,7 +6,10 @@ const BASE = typeof window !== "undefined" ? window.location.origin : "https://y
 // Cross-platform uv installer (macOS/Linux). Windows: see https://docs.astral.sh/uv/
 const UV_INSTALL = "curl -LsSf https://astral.sh/uv/install.sh | sh";
 
-export function HelpView() {
+export function HelpView({ teamId, teamName }: { teamId?: string | null; teamName?: string | null }) {
+  // Filled into the commands below, so they can be pasted as they are.
+  const projectId = teamId ?? "<project id>";
+  const project = teamName ?? "your project";
   const [connectorUrl, setConnectorUrl] = useState<string | null>(null);
   useEffect(() => {
     apiRequest<{ available: boolean; path?: string }>("/api/connector")
@@ -35,6 +38,8 @@ export function HelpView() {
         <a href="#workflow">Agent workflow</a>
         <a href="#coverage">Make your KB help</a>
         <a href="#repo">Repo coverage &amp; drift</a>
+        <a href="#review-lessons">Lessons from code review</a>
+        <a href="#spec">Spec driven development</a>
       </div>
 
       <h2 id="concepts">Concepts</h2>
@@ -332,6 +337,13 @@ env = { KB_BASE_URL = "${BASE}", KB_API_KEY = "ak_your_key_here" }`}</code></pre
           <tr><td><code>search_memory(team_id, query, type?, tag?, limit?)</code></td><td>Find docs</td></tr>
           <tr><td><code>knowledge_gaps(days?, limit?)</code></td><td>Queries that found nothing: docs worth writing</td></tr>
           <tr><td><code>verify_memory(memory_id, checked_files?, outcome?)</code></td><td>Settle a doc marked <code>needsReview</code> after reading the code: confirm it is still accurate, or retire it with <code>outcome="deprecated"</code></td></tr>
+          <tr><td><code>list_requirements</code>, <code>get_requirement</code></td><td>The spec: what the product must do, with acceptance criteria</td></tr>
+          <tr><td><code>propose_change</code>, <code>ask_questions</code>, <code>analyze_change</code></td><td>Propose a change to the spec, and ask instead of guessing when it is unclear</td></tr>
+          <tr><td><code>list_tasks</code>, <code>claim_task</code>, <code>complete_task</code></td><td>Work through a change's tasks without two agents taking the same one</td></tr>
+          <tr><td><code>verify_plan(team_id, changed_files, description?, change_name?)</code></td><td>Before a pull request: the requirements a diff must be checked against</td></tr>
+          <tr><td><code>record_verification(team_id, results, ...)</code></td><td>Record a verdict per requirement: satisfied, contradicted or unclear</td></tr>
+          <tr><td><code>review_feedback(team_id, limit?, path?)</code></td><td>Review comments from merged pull requests that are waiting to become lessons</td></tr>
+          <tr><td><code>settle_review_comment(comment_id, outcome, memory_id?)</code></td><td>Mark a review comment as captured in a doc, or dismiss it</td></tr>
           <tr><td><code>check_drift(team_id)</code></td><td>Docs whose referenced code changed after they were verified (remote: server-side repo; stdio: your working tree)</td></tr>
           <tr><td><code>plan_project_docs(team_id)</code></td><td>Call first to generate the human-facing developer handbook: recommended outline, existing sections, least-documented areas</td></tr>
           <tr><td><code>write_project_docs(team_id, summary, sections)</code></td><td>Publish the developer handbook as a new version snapshot (separate from the KB; never used in retrieval)</td></tr>
@@ -439,6 +451,204 @@ env = { KB_BASE_URL = "${BASE}", KB_API_KEY = "ak_your_key_here" }`}</code></pre
         <li><b>Drift:</b> a doc is flagged as <em>drifted</em> when it cites a file whose latest commit is newer than the
           doc's last <b>Verify</b>. Open it, re-read the changed file, update the doc, and hit <b>Verify</b> to clear it.</li>
         <li><b>Refresh</b> re-scans on demand. Only org owners/admins can connect or disconnect a repo.</li>
+      </ul>
+
+      <h2 id="review-lessons">Lessons from code review</h2>
+      <p>
+        When a reviewer corrects a pull request, the team is saying "we do not do it this way here". Cognivio can
+        collect those comments so the same correction is not needed twice. It is off until a project turns it on.
+      </p>
+      <h3>Turn it on</h3>
+      <ol>
+        <li>Connect the project's repo, see <a href="#repo">Repo coverage &amp; drift</a>. A GitHub fine-grained token
+          also needs <code>Pull requests: read</code>. A GitLab token with <code>read_api</code> is enough.</li>
+        <li>Switch the menu to <b>Advanced</b> and open <b>Repo</b>.</li>
+        <li>In <b>Lessons from code review</b>, click <b>Turn on</b>. Only an organization owner or admin can.</li>
+        <li>Click <b>Read pull requests now</b>, or wait: Cognivio reads them again every few hours and whenever an
+          agent is working in the project.</li>
+      </ol>
+      <h3>Use it</h3>
+      <ol>
+        <li>Comments from <b>merged</b> pull requests appear under <b>Waiting</b>, each with its file, the reviewer and
+          the pull request. Comments by bots, very short ones, and an author's notes on their own change are left out.</li>
+        <li>You do not have to do anything. The next agent that works in the project is told that comments are
+          waiting. It writes a lesson for each one that states a rule and dismisses the rest.</li>
+        <li>To do it yourself, click <b>Write a lesson</b> on a comment, rewrite it as a rule in your own words and
+          save. Click <b>Dismiss</b> on a comment that is only a typo, a question or praise.</li>
+        <li>A lesson shows the pull request it came from under <b>Provenance</b>, in the Advanced view.</li>
+      </ol>
+      <p>
+        What is stored: the comment text, the file and line, the pull request title and the reviewer's user name.
+        <b> Turn off</b>, at the bottom of the same panel, stops the reading and keeps what is already there.
+      </p>
+
+      <h2 id="spec">Spec driven development</h2>
+      <p>
+        You write down what the product must do. An agent plans it, builds it and a second agent checks the result
+        against what you wrote. A developer reviews a pull request at the end. It is off until a project turns it on,
+        and a project that leaves it off sees none of it.
+      </p>
+      <table>
+        <tbody>
+          <tr><th>Word</th><th>Meaning</th></tr>
+          <tr><td>Requirement</td><td>One thing the product must do, with <b>acceptance criteria</b>: the checks that show it is done.</td></tr>
+          <tr><td>Change</td><td>A proposal that adds or edits requirements, with the tasks to build them. Nothing is part of the spec until its change is merged.</td></tr>
+          <tr><td>Runner</td><td>A small program you start next to your code. Cognivio cannot run code, so the runner starts the agent for it.</td></tr>
+          <tr><td>Verdict</td><td>The check's answer for one criterion: satisfied, contradicted or unclear.</td></tr>
+        </tbody>
+      </table>
+
+      <h3>Step 1: turn it on for {project}</h3>
+      <ol>
+        <li>Open <b>Settings</b>.</li>
+        <li>In the card <b>Spec driven development</b>, click <b>On</b>. Only an organization owner or admin can.</li>
+        <li><b>Spec</b> and <b>Spec review</b> appear in the menu.</li>
+        <li>If other people will take part, open <b>Spec</b>, <b>Setup</b> and give each one a role under
+          <b> Who does what</b>. See the table below.</li>
+      </ol>
+
+      <h3 id="spec-roles">Who can do what</h3>
+      <p>
+        Every person has one spec role. It keeps a developer from rewriting a requirement so the code passes, and a
+        product owner from starting a build in a repository they do not know. The screens show only what your role
+        allows, and the server refuses the rest.
+      </p>
+      <table>
+        <tbody>
+          <tr><th>Action</th><th>Product owner</th><th>Developer</th><th>Lead</th><th>Reader</th></tr>
+          <tr><td>Read the spec, plans and verdicts</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+          <tr><td>Write or edit requirements and changes, import spec files</td><td>Yes</td><td>No</td><td>Yes</td><td>No</td></tr>
+          <tr><td>Ask an agent for a plan</td><td>Yes</td><td>Yes</td><td>Yes</td><td>No</td></tr>
+          <tr><td>Ask and answer questions, approve or archive a change</td><td>Yes</td><td>Yes</td><td>Yes</td><td>No</td></tr>
+          <tr><td>Approve a plan, start or cancel a build</td><td>No</td><td>Yes</td><td>Yes</td><td>No</td></tr>
+          <tr><td>Work on tasks, start a change, mark it merged</td><td>No</td><td>Yes</td><td>Yes</td><td>No</td></tr>
+          <tr><td>Decide "Code is right" (the spec changes)</td><td>Yes</td><td>No</td><td>Yes</td><td>No</td></tr>
+          <tr><td>Decide "Spec is right" or dismiss a verdict</td><td>No</td><td>Yes</td><td>Yes</td><td>No</td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li>Organization owners and admins are always <b>leads</b>. Viewers are always <b>readers</b>.</li>
+        <li>An editor is a <b>reader</b> until an owner or admin gives them a role. Do that under <b>Spec</b>,
+          <b> Setup</b>, <b>Who does what</b>.</li>
+        <li>Your own role is shown at the top of <b>Spec</b>. If an action is missing, that is why.</li>
+        <li>Turning the feature on or off, the approvals rule and notifications stay with owners and admins.</li>
+      </ul>
+
+      <h3>Step 2: write what you want</h3>
+      <ol>
+        <li>Open <b>Spec</b>, go to <b>Changes</b> and click <b>+ New change</b>.</li>
+        <li>Choose <b>Write it myself</b>. (<b>Draft from a description</b> gives you a prompt to paste into your
+          coding agent, which writes the first version for you to edit.)</li>
+        <li>Give the change a title and a short summary of why it is needed.</li>
+        <li>Add a requirement: a title, one sentence that says what the product does, and the acceptance criteria,
+          one per line. Write a criterion so that two people would agree whether it is met, for example
+          <code> WHEN the customer has no orders THEN the file holds the header line only</code>.</li>
+        <li>Add the tasks, one per line. Two or three are enough.</li>
+        <li>Save. To say what must <b>not</b> be built, open the change, choose <b>More</b>, <b>Edit</b>, and fill in
+          the non-goals. Agents are told not to build anything listed there.</li>
+      </ol>
+
+      <h3>Step 3: set up the runner, once</h3>
+      <p>
+        Cognivio cannot run code. The runner is one small program you start next to your code, on your own computer
+        or in a CI job. The easiest way is the <b>Runner</b> card under <b>Spec</b>, <b>Setup</b>: it creates the key,
+        fills in the commands and shows whether the runner is connected. The same steps, here:
+      </p>
+      <ol>
+        <li>You need a checkout of the repository, Python 3.9 or newer, git, and Claude Code installed and signed
+          in. To open pull requests you also need the <code>gh</code> or <code>glab</code> command.</li>
+        <li>Open <b>Agents</b>, create a key with read and write access, and copy it.</li>
+        <li>In the folder of your checkout, download the runner and check the setup. Replace <code>./test.sh</code>
+          with the command that runs your tests:
+          <pre><code>{`curl -fsSL ${BASE}/runner/cognivio_runner.py -o cognivio_runner.py
+export COGNIVIO_API_KEY=ak_...
+python3 cognivio_runner.py --url ${BASE} --team ${projectId} --repo . \
+  --test-cmd "./test.sh" --no-push --check`}</code></pre>
+          It tests the key, the project, the repository and the tools, and prints what is missing. It starts nothing.</li>
+        <li>Start it: the same command without <code>--check</code>. Leave it running.
+          <pre><code>{`python3 cognivio_runner.py --url ${BASE} --team ${projectId} --repo . \
+  --test-cmd "./test.sh" --no-push`}</code></pre></li>
+      </ol>
+      <p>
+        <code>{projectId}</code> is the id of {project}. With <code>--no-push</code> the branch stays on your machine
+        and no pull request is opened, which is right for a first try. Remove it when you want pull requests. Add
+        <code> --once</code> for a CI job: it does one piece of work and stops.
+      </p>
+      <p>
+        The runner sets Claude Code up for you: it connects the agent to Cognivio and allows it git and your test
+        command, nothing else. If the agent needs another command, add <code>--allow 'Bash(npm run lint:*)'</code>.
+        For another agent, pass <code>--agent-cmd</code>, <code>--plan-cmd</code> and <code>--verify-cmd</code>
+        yourself. Each gets its instructions on standard input.
+      </p>
+
+      <h3>Step 4: get a plan and answer its questions</h3>
+      <ol>
+        <li>Open the change and click <b>Plan with an agent</b>. It shows <b>Waiting for a runner</b> until the
+          runner picks it up, usually within half a minute.</li>
+        <li>The agent reads the spec and your code and changes nothing. The plan comes back on the change: the
+          steps, the test it will write for each criterion, and the risks it sees.</li>
+        <li>Its questions appear under <b>Work</b>. Answer each one, or dismiss it. The build stays blocked while a
+          question is open, so the agent never has to guess.</li>
+        <li>Not happy with the plan? Fix the spec and click <b>Plan again</b>. For a small, clear change you can
+          skip all of this with <b>Build without a plan</b>.</li>
+      </ol>
+
+      <h3>Step 5: build and check</h3>
+      <ol>
+        <li>Click <b>Approve plan and build</b>.</li>
+        <li>The agent builds on a branch called <code>spec/&lt;change name&gt;</code>, writes a test for each
+          criterion and marks the tasks done.</li>
+        <li>The check starts by itself. The runner runs your tests, and a <b>second agent that did not write the
+          code</b> gets only the spec and the diff and gives a verdict for every criterion.</li>
+        <li>If the tests fail, the change shows <b>The check failed</b> and no pull request is opened. Read what the
+          runner reported, then <b>Build again</b>.</li>
+        <li>Otherwise the runner opens a pull request (it needs the <code>gh</code> or <code>glab</code> command) and
+          the change shows <b>Ready for a developer to review</b>.</li>
+      </ol>
+
+      <h3>Step 6: review</h3>
+      <ol>
+        <li>On the change, read the summary: how many criteria were satisfied or contradicted, whether the tests
+          passed, which criteria got no verdict, and which were accepted with no test behind them.</li>
+        <li>Click <b>Open the pull request</b> and review the code as you would any other.</li>
+        <li>Open <b>Spec review</b>. Every contradicted criterion waits there for a decision:
+          <b> Code is right</b> changes the spec, <b>Spec is right</b> creates a task to fix the code, and
+          <b> Dismiss</b> records a false alarm.</li>
+        <li>When the pull request is merged, open the change, choose <b>More</b> and <b>Mark merged</b>. Its
+          requirements are now part of the spec, and agents get them on every later task that touches that code.</li>
+      </ol>
+
+      <h3>Without the runner</h3>
+      <p>
+        The runner is optional. Any agent connected to Cognivio gets the requirements that match its task from
+        <code> prime_context</code>, with their criteria and the list of what not to build. Before a pull request it
+        calls <code>verify_plan</code> and records a verdict per requirement with <code>record_verification</code>.
+        The agent rule tells it to, see <a href="#auto">Make your agent use it automatically</a>. Run
+        <code> setup_rule</code> again in a repo that has an older rule file.
+      </p>
+
+      <h3>Under Spec, Setup</h3>
+      <ul>
+        <li><b>Import</b> spec files a repo already has: OpenSpec, Spec Kit, Kiro, or markdown with
+          <code> ### Requirement:</code> headings.</li>
+        <li><b>Approvals</b> a change needs before it can be marked merged.</li>
+        <li><b>Test results from CI</b>, so a failing test shows up against the requirement it covers.</li>
+        <li><b>Notifications</b> to Slack or email, and <b>Export</b> of the spec back to files.</li>
+      </ul>
+
+      <h3>If something does not work</h3>
+      <ul>
+        <li><b>Stuck on "Waiting":</b> the change says whether a runner is connected. If none is, open
+          <b> Spec</b>, <b>Setup</b>, <b>Runner</b>. If you are not sure what is wrong, run the runner with
+          <code> --check</code>.</li>
+        <li><b>"The agent made no changes":</b> the agent was refused the tools it needed. Check the
+          <code> --agent-cmd</code> list.</li>
+        <li><b>"The independent check did not run":</b> the second agent's answer could not be read. The build is
+          still there. Click <b>Build again</b>, or review without the check.</li>
+        <li><b>A key is "already proposed by the change ...":</b> two changes cannot add the same requirement.
+          Edit the other change, archive it, or pick a new key.</li>
+        <li><b>You pass your own agent commands and the planner cannot read your docs:</b> do not use
+          <code> --permission-mode plan</code>. It also blocks the Cognivio tools.</li>
       </ul>
 
       <h2 id="human-api">Human auth (reference)</h2>

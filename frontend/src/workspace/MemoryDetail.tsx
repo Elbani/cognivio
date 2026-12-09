@@ -339,6 +339,12 @@ export function MemoryDetail(props: Props) {
             <span>Agent feedback</span><b>👍 {memory.helpfulCount} · 👎 {memory.notHelpfulCount}</b>
           </div>
         )}
+        {(memory.fromReview || []).map((f) => (
+          <div className="ws-meta-row" key={f.commentId} title={f.prTitle || ""}>
+            <span>From review</span>
+            <b>{f.url ? <a href={f.url} target="_blank" rel="noreferrer">pull request #{f.prNumber}</a> : `pull request #${f.prNumber}`}</b>
+          </div>
+        ))}
         <div className="ws-meta-row"><span>Created</span><b>{new Date(memory.createdAt).toLocaleDateString()}</b></div>
         <div className="ws-meta-row"><span>Updated</span><b>{new Date(memory.updatedAt).toLocaleDateString()}</b></div>
         </>}

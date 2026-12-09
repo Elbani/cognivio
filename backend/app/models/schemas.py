@@ -88,11 +88,30 @@ class TeamCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 
 
+class TeamNotifications(BaseModel):
+    """Where spec events (contradictions, questions, change status) are announced."""
+
+    slackWebhookUrl: str | None = Field(default=None, max_length=500, pattern=r"^https://")
+    emailTo: list[EmailStr] = Field(default_factory=list, max_length=20)
+    events: list[str] = Field(default_factory=list, max_length=10)
+
+
 class TeamUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     # When True, agent write-back lands as `draft` (held for human approval) instead
     # of going straight live. Enforced in the agent create_memory path.
     agentWriteReview: bool | None = None
+    # Lets Cognivio read review comments of merged pull requests and queue them as
+    # candidate lessons (app/api/review_comments.py). Off by default: connecting a repo
+    # for coverage is not consent to read its review discussions.
+    reviewLessons: bool | None = None
+    # Turns spec driven development on for this project (app/specs/gate.py). Off by default.
+    specEnabled: bool | None = None
+    # Spec layer (app/specs). Approvals a change needs before it can be merged (0 = none).
+    requiredApprovals: int | None = Field(default=None, ge=0, le=10)
+    # A requirement not verified within this many days is reported as stale (0 = never).
+    staleAfterDays: int | None = Field(default=None, ge=0, le=3650)
+    notifications: TeamNotifications | None = None
 
 
 class ProjectSummary(BaseModel):
@@ -118,6 +137,11 @@ class TeamOut(BaseModel):
     name: str
     slug: str
     agentWriteReview: bool = False
+    reviewLessons: bool = False
+    specEnabled: bool = False
+    requiredApprovals: int = 0
+    staleAfterDays: int = 90
+    notifications: TeamNotifications | None = None
     createdAt: datetime
     updatedAt: datetime
 
@@ -132,7 +156,10 @@ class MemberInvite(BaseModel):
 
 
 class MemberUpdate(BaseModel):
-    role: Role
+    # Either or both. `specRole` is what the member may do in spec driven development
+    # (app/specs/gate.py); it only matters for an editor.
+    role: Role | None = None
+    specRole: str | None = Field(default=None, pattern="^(reader|product|developer|lead)$")
 
 
 class MemberOut(BaseModel):
@@ -141,6 +168,8 @@ class MemberOut(BaseModel):
     name: str
     role: Role
     teamId: str | None = None
+    # The spec role in effect: owners and admins are leads, viewers are readers.
+    specRole: str = "reader"
 
 
 # --- Folders (projects within a team) ---
@@ -209,6 +238,8 @@ class MemoryOut(BaseModel):
     verifiedByKey: str | None = None
     # Computed by app.core.freshness.freshness_of: state, stale, reason, changedFiles.
     freshness: dict[str, Any] | None = None
+    # Review comments this doc was written from: [{commentId, url, author, prNumber, prTitle}].
+    fromReview: list[dict[str, Any]] = Field(default_factory=list)
     createdBy: str | None = None
     updatedBy: str | None = None
     createdAt: datetime
@@ -247,6 +278,16 @@ class MemoryVerify(BaseModel):
     checkedFiles: list[str] = Field(default_factory=list, max_length=200)
     # "current": the doc is still right. "deprecated": what it describes is gone.
     outcome: str = Field(default="current", pattern="^(current|deprecated)$")
+    note: str | None = Field(default=None, max_length=500)
+
+
+class ReviewCommentSettle(BaseModel):
+    """What became of a queued review comment."""
+
+    # "captured": a doc now holds the rule (memoryId says which). "dismissed": it holds
+    # no rule that applies beyond its pull request.
+    outcome: str = Field(pattern="^(captured|dismissed)$")
+    memoryId: str | None = None
     note: str | None = Field(default=None, max_length=500)
 
 

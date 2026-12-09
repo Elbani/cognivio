@@ -131,6 +131,15 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> None:
     # Repo connection: one per team
     await db.repos.create_index("teamId", unique=True)
 
+    # Review comments queued from merged pull requests: one row per comment per team.
+    await db.review_comments.create_index([("teamId", ASCENDING), ("externalId", ASCENDING)], unique=True)
+    await db.review_comments.create_index([("teamId", ASCENDING), ("state", ASCENDING), ("mergedAt", DESCENDING)])
+
+    # Spec layer: requirements, changes, verification evidence (app/specs).
+    from app.specs.service import create_indexes as create_spec_indexes
+
+    await create_spec_indexes(db)
+
     # Password reset tokens: look up by hash; auto-expire via a TTL index on expiresAt.
     await db.password_resets.create_index("tokenHash")
     await db.password_resets.create_index("expiresAt", expireAfterSeconds=0)

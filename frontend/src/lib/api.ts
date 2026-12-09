@@ -5,6 +5,9 @@ export type User = {
   name: string;
   emailVerified?: boolean;
   isAdmin?: boolean;
+  /** Spec screens: how much teaching the person wants. Not stored in Cognivio yet. */
+  hintLevel?: string;
+  dismissedHints?: string[];
 };
 
 // --- Appearance (platform-wide, set from the admin console) ---
@@ -193,6 +196,14 @@ export type Team = {
   name: string;
   slug: string;
   agentWriteReview?: boolean;
+  /** Cognivio may read review comments of merged pull requests for this project. Off by default. */
+  reviewLessons?: boolean;
+  /** Spec driven development is on for this project. Off by default: see SettingsView. */
+  specEnabled?: boolean;
+  /** Spec layer: approvals a change needs before merge, and when a requirement counts as stale. */
+  requiredApprovals?: number;
+  staleAfterDays?: number;
+  notifications?: { slackWebhookUrl?: string | null; emailTo: string[]; events: string[] } | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -210,6 +221,8 @@ export type ProjectSummary = {
 export type OrgProjects = { memberCount: number; projects: ProjectSummary[] };
 
 export type Member = {
+  /** What the member may do in spec driven development: reader, product, developer or lead. */
+  specRole?: string;
   userId: string;
   email: string;
   name: string;
@@ -267,6 +280,8 @@ export type Memory = {
     changedFiles: { file: string; url?: string; changedAt: string }[];
     evidence: "code" | "age";
   } | null;
+  /** Review comments this doc was written from. */
+  fromReview?: { commentId: string; url?: string | null; author?: string | null; prNumber?: number; prTitle?: string }[];
   createdBy: string | null;
   updatedBy: string | null;
   createdAt: string;
@@ -321,6 +336,8 @@ export type AuditEntry = {
   memoryTitle?: string | null;
   memoryDeleted?: boolean;
   query: string | null;
+  requirementKey?: string | null;
+  changeName?: string | null;
   at: string;
 };
 

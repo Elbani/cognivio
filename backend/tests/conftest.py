@@ -55,6 +55,12 @@ async def clean_collections(mongo_db):
     yield
     for name in await mongo_db.list_collection_names():
         await mongo_db[name].delete_many({})
+    # The agent API allows a fixed number of calls per IP per minute (app.main). Every
+    # test comes from the same address, so the count is reset with the data: a test must
+    # not fail because the ones before it were busy.
+    from app.main import _agent_hits
+
+    _agent_hits.clear()
 
 
 @pytest.fixture
@@ -102,4 +108,20 @@ async def enterprise_workspace(workspace, mongo_db) -> dict[str, str]:
     await mongo_db.organizations.update_one(
         {"_id": workspace["org_id"]}, {"$set": {"plan": "enterprise"}}
     )
+    return workspace
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def spec_on(workspace, mongo_db, monkeypatch) -> dict[str, str]:
+    """Spec driven development is off by default (app/specs/gate.py). The spec test
+    modules ask for this fixture so their project has it on. Their webhook addresses
+    are invented names, so the check that an address is public (which needs DNS) is
+    skipped here; tests/test_spec_gate.py covers that check."""
+    from app.api import repos as repos_api
+
+    async def allow(url: str) -> None:
+        return None
+
+    monkeypatch.setattr(repos_api, "ensure_public_url", allow)
+    await mongo_db.teams.update_one({"_id": workspace["team_id"]}, {"$set": {"specEnabled": True}})
     return workspace

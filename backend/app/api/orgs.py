@@ -99,6 +99,11 @@ def team_out(team: dict) -> TeamOut:
         name=team["name"],
         slug=team["slug"],
         agentWriteReview=bool(team.get("agentWriteReview", False)),
+        reviewLessons=bool(team.get("reviewLessons", False)),
+        specEnabled=bool(team.get("specEnabled", False)),
+        requiredApprovals=int(team.get("requiredApprovals") or 0),
+        staleAfterDays=int(team.get("staleAfterDays", 90) if team.get("staleAfterDays") is not None else 90),
+        notifications=team.get("notifications"),
         createdAt=team["createdAt"],
         updatedAt=team["updatedAt"],
     )
@@ -158,6 +163,15 @@ async def update_org(payload: OrgUpdate, ctx: OrgCtx, db: Db) -> OrgOut:
 # --- Members ---
 
 
+def _effective_spec_role(membership: dict) -> str:
+    """Same rule as app.specs.gate.spec_role, for a membership row."""
+    if membership.get("role") in ("owner", "admin"):
+        return "lead"
+    if membership.get("role") != "editor":
+        return "reader"
+    return membership.get("specRole") or "reader"
+
+
 @router.get("/orgs/{org_id}/members", response_model=list[MemberOut])
 async def list_members(ctx: OrgCtx, db: Db) -> list[MemberOut]:
     members: list[MemberOut] = []
@@ -175,6 +189,7 @@ async def list_members(ctx: OrgCtx, db: Db) -> list[MemberOut]:
                 name=user["name"],
                 role=Role(m["role"]),
                 teamId=m.get("teamId"),
+                specRole=_effective_spec_role(m),
             )
         )
     return members
@@ -256,13 +271,22 @@ async def update_member(user_id: str, payload: MemberUpdate, ctx: OrgCtx, db: Db
     )
     if membership is None:
         raise HTTPException(status_code=404, detail="Membership not found")
-    await _guard_owner_change(db, ctx, user_id, payload.role)
-    await db.memberships.update_one({"_id": membership["_id"]}, {"$set": {"role": payload.role.value}})
+    update: dict = {}
+    if payload.role is not None:
+        await _guard_owner_change(db, ctx, user_id, payload.role)
+        update["role"] = payload.role.value
+    if payload.specRole is not None:
+        update["specRole"] = payload.specRole
+    if not update:
+        raise HTTPException(status_code=422, detail="Send role, specRole, or both.")
+    await db.memberships.update_one({"_id": membership["_id"]}, {"$set": update})
+    membership = {**membership, **update}
 
     user = await db.users.find_one({"_id": ObjectId(user_id)})
     assert user is not None
     return MemberOut(
-        userId=user_id, email=user["email"], name=user["name"], role=payload.role, teamId=None
+        userId=user_id, email=user["email"], name=user["name"], role=Role(membership["role"]), teamId=None,
+        specRole=_effective_spec_role(membership),
     )
 
 
@@ -363,6 +387,24 @@ async def update_team(payload: TeamUpdate, ctx: TeamCtx, db: Db) -> TeamOut:
         )
     if payload.agentWriteReview is not None:
         update["agentWriteReview"] = payload.agentWriteReview
+    if payload.reviewLessons is not None:
+        update["reviewLessons"] = payload.reviewLessons
+    if payload.specEnabled is not None:
+        update["specEnabled"] = payload.specEnabled
+    if payload.requiredApprovals is not None:
+        update["requiredApprovals"] = payload.requiredApprovals
+    if payload.staleAfterDays is not None:
+        update["staleAfterDays"] = payload.staleAfterDays
+    if payload.notifications is not None:
+        n = payload.notifications
+        if n.slackWebhookUrl:
+            from app.api import repos as repos_api
+
+            await repos_api.ensure_public_url(n.slackWebhookUrl)  # the server posts to this URL
+        update["notifications"] = {
+            "slackWebhookUrl": n.slackWebhookUrl, "emailTo": [str(e) for e in n.emailTo],
+            "events": [e for e in n.events if e in ("contradiction", "question", "change.proposed", "change.merged")],
+        }
     await db.teams.update_one({"_id": ctx.team_id}, {"$set": update})
     team = await db.teams.find_one({"_id": ctx.team_id})
     assert team is not None

@@ -119,6 +119,8 @@ repo connection and agent activity. The API and the MCP tools call a project a `
   run with `fastembed` on ONNX. Set `EMBEDDINGS_ENABLED=false` for keyword search only.
 - A review queue that holds agent writes as drafts until someone approves them.
 - Version history on every doc.
+- Lessons from code review: off by default and turned on per project on the Repo page. With it on, Cognivio reads the review comments of merged pull requests (GitHub and GitLab) and queues them. The next agent turns each comment that states a rule into a lesson, or dismisses it, with `review_feedback` and `settle_review_comment`. People can do the same on the Repo page.
+- Spec driven development: off by default and turned on per project in Settings. Write what the product must do as requirements with acceptance criteria, grouped into changes. A runner (`runner/`, see its README) takes a change through three agent runs: a read-only plan whose questions block the build until a person answers, the build on a branch, and a check by a second agent that did not write the code, together with the tests. A verdict that contradicts the spec becomes a decision for a reviewer. A project with the switch off sees no Spec screens, and its agents are not shown the spec tools.
 - Stale docs found by evidence. With a repo connected, Cognivio compares the files each doc
   cites with the repo every six hours and when an agent starts work. A doc needs review
   when a cited file changed after the doc was verified, and stays current while they are

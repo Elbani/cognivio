@@ -94,6 +94,23 @@ export function timeAgo(iso: string): string {
 }
 
 export const ACTION_LABEL: Record<string, string> = {
+  "spec.import": "imported specs",
+  "spec.list": "listed requirements",
+  "spec.relevant": "looked up requirements",
+  "spec.read": "read a requirement",
+  "spec.verify_plan": "planned a verification",
+  "spec.verify": "recorded verdicts",
+  "spec.propose": "proposed a change",
+  "spec.analyze": "analyzed a change",
+  "spec.ask": "asked questions",
+  "spec.task.claim": "claimed a task",
+  "spec.task.complete": "completed a task",
+  "spec.task.release": "released a task",
+  "spec.task.reopen": "reopened a task",
+  "build.claim": "started building a change",
+  "build.report": "finished a build",
+  "review.list": "read review comments",
+  "review.settle": "settled a review comment",
   "context.pack": "primed context",
   "map.read": "read the map",
   "memory.search": "searched memories",
