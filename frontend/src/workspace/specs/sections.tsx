@@ -640,13 +640,15 @@ export function CiSection({ token, teamId }: { token: string; teamId: string }) 
 export function PolicySection({ token, team, canManage, onTeamUpdated }: { token: string; team: Team; canManage: boolean; onTeamUpdated: (t: Team) => void }) {
   const [approvals, setApprovals] = useState(team.requiredApprovals);
   const [days, setDays] = useState(team.staleAfterDays);
+  const [noSelf, setNoSelf] = useState(Boolean(team.blockSelfApproval));
+  const [needPlan, setNeedPlan] = useState(Boolean(team.requirePlan));
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
-  useEffect(() => { setApprovals(team.requiredApprovals); setDays(team.staleAfterDays); }, [team.id, team.requiredApprovals, team.staleAfterDays]);
-  const dirty = approvals !== team.requiredApprovals || days !== team.staleAfterDays;
+  useEffect(() => { setApprovals(team.requiredApprovals); setDays(team.staleAfterDays); setNoSelf(Boolean(team.blockSelfApproval)); setNeedPlan(Boolean(team.requirePlan)); }, [team.id, team.requiredApprovals, team.staleAfterDays, team.blockSelfApproval, team.requirePlan]);
+  const dirty = approvals !== team.requiredApprovals || days !== team.staleAfterDays || noSelf !== Boolean(team.blockSelfApproval) || needPlan !== Boolean(team.requirePlan);
   async function save() {
     setBusy(true); setMsg(null);
-    try { onTeamUpdated(await apiRequest<Team>(`/api/teams/${team.id}`, { method: "PATCH", token, body: { requiredApprovals: approvals, staleAfterDays: days } })); setMsg({ kind: "ok", text: "Saved." }); }
+    try { onTeamUpdated(await apiRequest<Team>(`/api/teams/${team.id}`, { method: "PATCH", token, body: { requiredApprovals: approvals, staleAfterDays: days, blockSelfApproval: noSelf, requirePlan: needPlan } })); setMsg({ kind: "ok", text: "Saved." }); }
     catch (e) { setMsg({ kind: "err", text: e instanceof Error ? e.message : "Could not save" }); }
     finally { setBusy(false); }
   }
@@ -656,7 +658,16 @@ export function PolicySection({ token, team, canManage, onTeamUpdated }: { token
       <div className="settings-field">
         <label>Approvals required to merge a change</label>
         <input className="ws-input" type="number" min={0} max={10} value={approvals} disabled={!canManage || busy} onChange={(e) => setApprovals(Number(e.target.value))} style={{ maxWidth: 120 }} />
-        <span className="settings-hint">0 disables the gate. Approvals are cleared when a change's deltas are edited.</span>
+        <span className="settings-hint">0 disables the gate. An approval stops counting when the text of the change is edited.</span>
+        <label className="spec-check"><input type="checkbox" checked={noSelf} disabled={!canManage || busy} onChange={(e) => setNoSelf(e.target.checked)} /> People cannot approve a change they wrote or edited</label>
+        <span className="settings-hint">
+          {noSelf && !approvals ? "This does nothing until at least one approval is required." : "What an agent writes counts as written by the person who created its key. Leave this off if you work alone: you could never approve anything."}
+        </span>
+      </div>
+      <div className="settings-field">
+        <label>Before a build</label>
+        <label className="spec-check"><input type="checkbox" checked={needPlan} disabled={!canManage || busy} onChange={(e) => setNeedPlan(e.target.checked)} /> A build needs an approved plan</label>
+        <span className="settings-hint">Removes "Build without a plan".</span>
       </div>
       <div className="settings-field">
         <label>Requirement is stale after (days)</label>
@@ -674,8 +685,11 @@ export function PolicySection({ token, team, canManage, onTeamUpdated }: { token
 const NOTIFY_EVENTS: { id: string; label: string }[] = [
   { id: "contradiction", label: "A verdict contradicts a requirement" },
   { id: "question", label: "A clarifying question is asked" },
+  { id: "build.planned", label: "A plan is ready for a developer to approve" },
+  { id: "build.review", label: "A build is ready for a developer to review" },
+  { id: "build.failed", label: "A plan, build or check failed" },
   { id: "change.proposed", label: "A change is proposed" },
-  { id: "change.merged", label: "A change is merged" },
+  { id: "change.merged", label: "A change is merged, or its pull request is merged and something is left to decide" },
 ];
 
 export function NotificationsSection({ token, team, canManage, onTeamUpdated }: { token: string; team: Team; canManage: boolean; onTeamUpdated: (t: Team) => void }) {

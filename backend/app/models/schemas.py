@@ -109,6 +109,10 @@ class TeamUpdate(BaseModel):
     specEnabled: bool | None = None
     # Spec layer (app/specs). Approvals a change needs before it can be merged (0 = none).
     requiredApprovals: int | None = Field(default=None, ge=0, le=10)
+    # Whoever wrote or edited a change cannot be one of those who approve it.
+    blockSelfApproval: bool | None = None
+    # A build needs a plan that a person approved.
+    requirePlan: bool | None = None
     # A requirement not verified within this many days is reported as stale (0 = never).
     staleAfterDays: int | None = Field(default=None, ge=0, le=3650)
     notifications: TeamNotifications | None = None
@@ -140,6 +144,8 @@ class TeamOut(BaseModel):
     reviewLessons: bool = False
     specEnabled: bool = False
     requiredApprovals: int = 0
+    blockSelfApproval: bool = False
+    requirePlan: bool = False
     staleAfterDays: int = 90
     notifications: TeamNotifications | None = None
     createdAt: datetime

@@ -27,7 +27,7 @@ from app.specs.models import (
     VerificationIn,
     Verdict,
 )
-from app.specs.fingerprint import valid_approvals
+from app.specs.fingerprint import spec_hash, valid_approvals
 from app.specs.history import snapshot
 from app.specs.parsers import (
     DELTA_ADDED,
@@ -107,6 +107,7 @@ def change_out(c: dict) -> ChangeOut:
         issueUrl=c.get("issueUrl"),
         issueKey=c.get("issueKey"),
         approvals=valid_approvals(c),
+        authors=c.get("authors", []),
         commentCount=int(c.get("commentCount") or 0),
         build=c.get("build"),
         createdAt=c["createdAt"],
@@ -161,7 +162,7 @@ def _req_doc(org_id: str, team_id: str, r: ParsedRequirement, now: datetime, sta
 
 async def import_specs(
     db: AsyncIOMotorDatabase, org_id: str, team_id: str, files: list[dict], source: str | None,
-    actor: str, actor_name: str | None,
+    actor: str, actor_name: str | None, author: str | None = None,
 ) -> dict:
     """Parse and upsert. Baseline requirements from a re-imported source path that are no
     longer present are marked `removed` (never deleted). Change deltas never overwrite a
@@ -207,7 +208,7 @@ async def import_specs(
     # Changes (proposals with deltas + tasks).
     changes_written = 0
     for c in parsed.changes:
-        await _upsert_change(db, org_id, team_id, c, now)
+        await _upsert_change(db, org_id, team_id, c, now, author)
         changes_written += 1
 
     await db.audit_log.insert_one({
@@ -234,7 +235,7 @@ async def import_specs(
     }
 
 
-async def _upsert_change(db: AsyncIOMotorDatabase, org_id: str, team_id: str, c: ParsedChange, now: datetime) -> dict:
+async def _upsert_change(db: AsyncIOMotorDatabase, org_id: str, team_id: str, c: ParsedChange, now: datetime, author: str | None = None) -> dict:
     deltas: list[dict] = []
     for r in c.requirements:
         deltas.append({
@@ -286,11 +287,23 @@ async def _upsert_change(db: AsyncIOMotorDatabase, org_id: str, team_id: str, c:
         "updatedAt": now,
     }
     if existing is None:
-        doc.update({"_id": str(ObjectId()), "prRefs": [], "createdAt": now})
+        doc.update({"_id": str(ObjectId()), "prRefs": [], "createdAt": now, "authors": [author] if author else []})
         await db.changes.insert_one(doc)
         return doc
-    await db.changes.update_one({"_id": existing["_id"]}, {"$set": doc})
-    return {**existing, **doc}
+    ops: dict = {"$set": doc}
+    authors = existing.get("authors", [])
+    # Sending the same text again does not make someone its author.
+    if author and author not in authors and spec_hash(existing) != spec_hash({**existing, **doc}):
+        ops["$addToSet"] = {"authors": author}
+        authors = [*authors, author]
+    await db.changes.update_one({"_id": existing["_id"]}, ops)
+    return {**existing, **doc, "authors": authors}
+
+
+async def add_author(db: AsyncIOMotorDatabase, team_id: str, name: str | None, user_id: str) -> None:
+    """Remember that this person wrote some of the change's text."""
+    if name:
+        await db.changes.update_one({"teamId": team_id, "name": name}, {"$addToSet": {"authors": user_id}})
 
 
 async def create_requirement(db: AsyncIOMotorDatabase, org_id: str, team_id: str, payload, actor: str | None) -> dict:
@@ -394,7 +407,7 @@ async def _claim_added_key(db: AsyncIOMotorDatabase, team_id: str, change_name: 
     raise KeyTaken(f"{r.key} already exists in the spec. Mark it as modified in this change to replace its text, or pick a new key.")
 
 
-async def propose_change(db: AsyncIOMotorDatabase, org_id: str, team_id: str, payload: ChangeProposeIn) -> dict:
+async def propose_change(db: AsyncIOMotorDatabase, org_id: str, team_id: str, payload: ChangeProposeIn, author: str | None = None) -> dict:
     """An agent (or human) proposes a change directly, without files on disk."""
     name = slugify(payload.name)
     reqs: list[ParsedRequirement] = []
@@ -415,7 +428,7 @@ async def propose_change(db: AsyncIOMotorDatabase, org_id: str, team_id: str, pa
         summary=payload.summary, design=payload.design, non_goals=[g.strip() for g in payload.nonGoals if g.strip()],
         tasks=[{"text": t, "done": False} for t in payload.tasks], requirements=reqs,
     )
-    return await _upsert_change(db, org_id, team_id, parsed, datetime.now(timezone.utc))
+    return await _upsert_change(db, org_id, team_id, parsed, datetime.now(timezone.utc), author)
 
 
 async def apply_merge(db: AsyncIOMotorDatabase, org_id: str, team_id: str, change: dict, now: datetime) -> None:

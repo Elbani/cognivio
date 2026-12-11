@@ -48,7 +48,8 @@ async def import_specs(team_id: str, payload: SpecImportIn, ctx: AgentCtx, db: D
     await _agent_team(db, ctx, team_id)
     files = [f.model_dump() for f in payload.files]
     result = await service.import_specs(
-        db, ctx.org_id, team_id, files, payload.source, actor="agent", actor_name=ctx.key.get("name")
+        db, ctx.org_id, team_id, files, payload.source, actor="agent", actor_name=ctx.key.get("name"),
+        author=ctx.key.get("createdBy"),
     )
     result["hint"] = (
         "Requirements are keyed '<group>/<id-or-slug>' and stay stable across imports. Use "
@@ -202,7 +203,8 @@ async def propose_change(team_id: str, payload: ChangeProposeIn, ctx: AgentCtx, 
     require_scope(ctx, ApiScope.spec_write)
     await _agent_team(db, ctx, team_id)
     try:
-        doc = await service.propose_change(db, ctx.org_id, team_id, payload)
+        # What an agent writes counts as written by whoever made its key.
+        doc = await service.propose_change(db, ctx.org_id, team_id, payload, ctx.key.get("createdBy"))
     except service.KeyTaken as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     hooks.schedule(notify.change_status(db, team_id, doc["name"], doc.get("title") or doc["name"], "proposed"))

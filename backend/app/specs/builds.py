@@ -33,7 +33,7 @@ from pymongo import ReturnDocument
 from app.api.agent import AgentContext, AgentCtx, _agent_team, _audit, require_scope
 from app.api.deps import Db, TeamCtx
 from app.models.enums import ApiScope
-from app.specs import ci, service, workflow
+from app.specs import ci, hooks, merges, notify, service, workflow
 from app.specs import gate
 from app.specs.fingerprint import spec_hash
 from app.specs.gate import spec_on_agent, spec_on_human
@@ -170,6 +170,11 @@ async def queue_build(name: str, ctx: TeamCtx, db: Db, payload: BuildRequest | N
                 status_code=409,
                 detail=f"Answer the {waiting} open question(s) on this change first, so the agent does not have to guess.",
             )
+        if ctx.team.get("requirePlan") and not old.get("plan"):
+            raise HTTPException(
+                status_code=409,
+                detail="This project needs an approved plan before a build. Ask for a plan first. An admin set this rule under Spec, Setup.",
+            )
         if old.get("plan") and old["plan"].get("specHash") != spec_hash(c):
             raise HTTPException(
                 status_code=409,
@@ -224,7 +229,9 @@ def runner_status(team: dict, now: datetime | None = None) -> dict:
 @router.get("/teams/{team_id}/specs/runner", dependencies=[Depends(spec_on_human)])
 async def get_runner(ctx: TeamCtx, db: Db) -> dict:
     team = await db.teams.find_one({"_id": ctx.team_id}, {"specRunner": 1}) or {}
-    return {"teamId": ctx.team_id, **runner_status(team)}
+    # With a repo connected, Cognivio notices by itself that a pull request was merged.
+    repo = bool(await db.repos.count_documents({"teamId": ctx.team_id}, limit=1))
+    return {"teamId": ctx.team_id, "repoConnected": repo, **runner_status(team)}
 
 
 @router.get("/teams/{team_id}/builds", dependencies=[Depends(spec_on_human)])
@@ -391,6 +398,7 @@ async def claim_build(team_id: str, ctx: AgentCtx, db: Db, payload: ClaimIn | No
         "seenAt": now, "keyName": ctx.key.get("name"),
         "noPush": bool(about.get("noPush")), "tests": bool(about.get("tests")), "once": bool(about.get("once")),
     }}})
+    await merges.maybe_check_merges(db, team_id)
     while True:
         order = await _claim_one(db, ctx, team_id, now)
         if order != {}:
@@ -424,6 +432,7 @@ async def _claim_one(db, ctx: AgentContext, team_id: str, now: datetime) -> dict
             {"$set": {"build.state": FAILED, "build.finishedAt": now,
                       "build.message": "The spec changed after the build was approved, so it was not built. Ask for a new plan."}},
         )
+        hooks.schedule(notify.build(db, team_id, c["name"], c.get("title") or c["name"], FAILED, BUILD))
         return {}
     await db.changes.update_one({"_id": c["_id"], "build.runId": run_id}, {"$set": {"build.specHash": order["specHash"]}})
     if c["build"].get("phase") != PLAN and c.get("status") == ChangeStatus.proposed.value:
@@ -547,4 +556,10 @@ async def report_build(team_id: str, name: str, payload: BuildReport, ctx: Agent
     if c is None:
         raise HTTPException(status_code=409, detail="This build changed while the report was being saved.")
     await _audit(db, ctx, "build.report", teamId=team_id, change=name, runId=payload.runId, phase=phase, state=c["build"]["state"])
+    state = c["build"]["state"]
+    # A plan with open questions is not ready: the questions are announced instead, and
+    # the plan when the last one is settled (workflow.answer_question).
+    if state in (REVIEW, FAILED) or (state == PLANNED and not await _open_questions(db, team_id, name)):
+        problems = ((c["build"].get("verify") or {}).get("counts") or {}).get("contradicted", 0) if state == REVIEW else 0
+        hooks.schedule(notify.build(db, team_id, name, c.get("title") or name, state, phase, problems))
     return {"build": c["build"]}

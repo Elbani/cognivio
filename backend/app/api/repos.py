@@ -371,6 +371,13 @@ async def _sync_quietly(db, repo: dict, team_id: str) -> None:
         await db.repos.update_one({"_id": repo["_id"]}, {"$set": {"driftSyncError": str(e)[:300]}})
     except Exception:  # noqa: BLE001 - a background check must never take the app down
         logger.exception("Drift sync failed for team %s", team_id)
+    # A change whose pull request was merged (app/specs/merges.py).
+    from app.specs.merges import maybe_check_merges
+
+    try:
+        await maybe_check_merges(db, team_id)
+    except Exception:  # noqa: BLE001
+        logger.exception("Merge check failed for team %s", team_id)
     # Review comments are read only for a project that asked for it (`reviewLessons`).
     if not await db.teams.count_documents({"_id": team_id, "reviewLessons": True}, limit=1):
         return

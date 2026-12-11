@@ -202,6 +202,10 @@ export type Team = {
   specEnabled?: boolean;
   /** Spec layer: approvals a change needs before merge, and when a requirement counts as stale. */
   requiredApprovals?: number;
+  /** Whoever wrote a change cannot approve it. */
+  blockSelfApproval?: boolean;
+  /** A build needs an approved plan. */
+  requirePlan?: boolean;
   staleAfterDays?: number;
   notifications?: { slackWebhookUrl?: string | null; emailTo: string[]; events: string[] } | null;
   createdAt: string;

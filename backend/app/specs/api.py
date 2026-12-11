@@ -20,7 +20,7 @@ from app.core.security import decrypt_secret
 from app.models.enums import Role
 from app.api.repos import repo_cfg, team_repos
 from app.repo_providers import RepoError, fetch_file, list_files
-from app.specs import ci, collab, drafting, export, guide, history, hooks, learn, notify, service, workflow
+from app.specs import ci, collab, drafting, export, guide, history, hooks, learn, merges, notify, service, workflow
 from app.specs.lint import lint_requirements
 from app.specs.models import (
     ChangeProposeIn,
@@ -73,7 +73,7 @@ async def import_specs(payload: SpecImportIn, ctx: TeamCtx, db: Db) -> dict:
     await gate.require_cap(db, ctx, "write_spec")
     files = [f.model_dump() for f in payload.files]
     return await service.import_specs(
-        db, ctx.org_id, ctx.team_id, files, payload.source, actor="human", actor_name=ctx.user.get("email")
+        db, ctx.org_id, ctx.team_id, files, payload.source, actor="human", actor_name=ctx.user.get("email"), author=ctx.user_id
     )
 
 
@@ -102,7 +102,7 @@ async def import_from_repo(ctx: TeamCtx, db: Db) -> dict:
                 "formats": [], "requirementCount": 0,
                 "note": "No spec files found under openspec/, specs/, .kiro/specs/, or .ai/sdd/specs/ on the default branch of any connected repo."}
     result = await service.import_specs(
-        db, ctx.org_id, ctx.team_id, files, ", ".join(sources), actor="human", actor_name=ctx.user.get("email")
+        db, ctx.org_id, ctx.team_id, files, ", ".join(sources), actor="human", actor_name=ctx.user.get("email"), author=ctx.user_id
     )
     result["filesImported"] = len(files)
     return result
@@ -173,6 +173,7 @@ async def record_verification(payload: VerificationIn, ctx: TeamCtx, db: Db) -> 
 
 @router.get("/teams/{team_id}/changes")
 async def list_changes(ctx: TeamCtx, db: Db, status_: str | None = Query(default=None, alias="status")) -> dict:
+    await merges.maybe_check_merges(db, ctx.team_id)
     q: dict = {"teamId": ctx.team_id}
     if status_:
         q["status"] = status_
@@ -184,7 +185,7 @@ async def list_changes(ctx: TeamCtx, db: Db, status_: str | None = Query(default
 async def propose_change(payload: ChangeProposeIn, ctx: TeamCtx, db: Db) -> dict:
     await gate.require_cap(db, ctx, "write_spec")
     try:
-        doc = await service.propose_change(db, ctx.org_id, ctx.team_id, payload)
+        doc = await service.propose_change(db, ctx.org_id, ctx.team_id, payload, ctx.user_id)
     except service.KeyTaken as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     hooks.schedule(notify.change_status(db, ctx.team_id, doc["name"], doc.get("title") or doc["name"], "proposed"))
@@ -248,7 +249,10 @@ async def update_change(name: str, payload: ChangeUpdate, ctx: TeamCtx, db: Db) 
         if update["status"] == "merged":
             await service.apply_merge(db, ctx.org_id, ctx.team_id, c, now)
     update["updatedAt"] = now
-    await db.changes.update_one({"_id": c["_id"]}, {"$set": update})
+    ops: dict = {"$set": update}
+    if any(f in update and update[f] != c.get(f) for f in ("title", "summary", "design", "nonGoals", "deltas")):
+        ops["$addToSet"] = {"authors": ctx.user_id}
+    await db.changes.update_one({"_id": c["_id"]}, ops)
     fresh = await db.changes.find_one({"_id": c["_id"]})
     if "status" in update:
         hooks.schedule(hooks.notify_tracker(db, ctx.team_id, "change.status", {
@@ -413,6 +417,8 @@ async def resolve(rid: str, payload: ResolveIn, ctx: TeamCtx, db: Db) -> dict:
     )
     if r is None:
         raise HTTPException(status_code=404, detail="Reconciliation not found")
+    if payload.decision == "code_right":
+        await service.add_author(db, ctx.team_id, r.get("resultChangeName"), ctx.user_id)
     pr = (r.get("ref") or {}).get("pr")
     if pr:
         hooks.schedule(hooks.after_verification(db, ctx.org_id, ctx.team_id, {"pr": pr}, {"uncovered": []}))
@@ -435,15 +441,19 @@ async def create_requirement(payload: RequirementCreate, ctx: TeamCtx, db: Db) -
         doc = await service.create_requirement(db, ctx.org_id, ctx.team_id, payload, ctx.user.get("email"))
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
+    await service.add_author(db, ctx.team_id, doc.get("changeName"), ctx.user_id)
     return service.requirement_out(doc).model_dump(mode="json")
 
 
 @router.delete("/teams/{team_id}/requirements/{key:path}")
 async def delete_requirement(key: str, ctx: TeamCtx, db: Db) -> dict:
     await gate.require_cap(db, ctx, "write_spec")
+    was = await db.requirements.find_one({"teamId": ctx.team_id, "key": key, "status": "proposed"}, {"changeName": 1})
     outcome = await service.delete_requirement(db, ctx.team_id, key)
     if outcome is None:
         raise HTTPException(status_code=404, detail="Requirement not found")
+    if outcome == "deleted" and was:
+        await service.add_author(db, ctx.team_id, was.get("changeName"), ctx.user_id)
     return {"key": key, "outcome": outcome}
 
 
@@ -469,7 +479,7 @@ async def draft_change(payload: DraftIn, ctx: TeamCtx, db: Db) -> dict:
             return {"draft": None, "agentPrompt": _agent_prompt_for_draft(payload.description, payload.group), "note": str(e)}
         raise HTTPException(status_code=502, detail=str(e)) from e
     if payload.apply:
-        applied = await drafting.apply_draft(db, ctx.org_id, ctx.team_id, draft, payload.name, ctx.user.get("email") or "human")
+        applied = await drafting.apply_draft(db, ctx.org_id, ctx.team_id, draft, payload.name, ctx.user.get("email") or "human", ctx.user_id)
         return {"draft": draft, "applied": applied}
     return {"draft": draft, "applied": None}
 
@@ -481,7 +491,7 @@ async def apply_draft(payload: DraftApplyIn, ctx: TeamCtx, db: Db) -> dict:
     draft = drafting._normalize_draft(payload.draft, None)
     if not draft["requirements"] and not draft["tasks"]:
         raise HTTPException(status_code=422, detail="The draft has no requirements or tasks.")
-    return await drafting.apply_draft(db, ctx.org_id, ctx.team_id, draft, payload.name, ctx.user.get("email") or "human")
+    return await drafting.apply_draft(db, ctx.org_id, ctx.team_id, draft, payload.name, ctx.user.get("email") or "human", ctx.user_id)
 
 
 @router.post("/teams/{team_id}/specs/extract")
@@ -503,7 +513,7 @@ async def extract_requirements(ctx: TeamCtx, db: Db, apply: bool = False) -> dic
     except RepoError as e:
         raise HTTPException(status_code=502, detail=str(e)) from e
     if apply:
-        return {"draft": draft, "applied": await drafting.apply_draft(db, ctx.org_id, ctx.team_id, draft, "extracted-requirements", ctx.user.get("email") or "human")}
+        return {"draft": draft, "applied": await drafting.apply_draft(db, ctx.org_id, ctx.team_id, draft, "extracted-requirements", ctx.user.get("email") or "human", ctx.user_id)}
     return {"draft": draft, "applied": None}
 
 
@@ -558,6 +568,8 @@ async def add_comment(name: str, payload: CommentIn, ctx: TeamCtx, db: Db) -> di
 @router.post("/teams/{team_id}/changes/{name}/approve")
 async def approve_change(name: str, ctx: TeamCtx, db: Db) -> dict:
     await gate.require_cap(db, ctx, "discuss")
+    if ctx.team.get("blockSelfApproval") and await db.changes.count_documents({"teamId": ctx.team_id, "name": name, "authors": ctx.user_id}, limit=1):
+        raise HTTPException(status_code=403, detail="You wrote or edited this change, so someone else has to approve it. An admin set this rule under Spec, Setup.")
     c = await collab.approve(db, ctx.team_id, name, ctx.user_id, ctx.user.get("email"), True)
     if c is None:
         raise HTTPException(status_code=404, detail="Change not found")

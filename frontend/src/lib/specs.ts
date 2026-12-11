@@ -83,6 +83,8 @@ export type Change = {
   issueUrl: string | null;
   issueKey: string | null;
   approvals: { userId: string; email: string | null; at: string }[];
+  /** User ids of the people who wrote or edited the text. */
+  authors?: string[];
   commentCount: number;
   /** Set while an agent plans, builds or verifies this change (backend/app/specs/builds.py). */
   build?: {
@@ -96,6 +98,9 @@ export type Change = {
     branch?: string | null;
     prUrl?: string | null;
     message?: string | null;
+    /** The pull request was merged, and what still keeps the change open. */
+    merged?: { url: string; at: string } | null;
+    mergeNote?: string | null;
     plan?: { text: string; at: string; by?: string | null; questions: number } | null;
     tests?: { command: string; passed: boolean; output?: string | null } | null;
     verify?: {
@@ -305,7 +310,7 @@ export type Guide = { stage: "empty" | "setup" | "running"; setup: GuideSetupSte
 
 // Who may do what (backend/app/specs/gate.py). `can` is the caller's own rights in a project.
 // Whether a runner is connected to the project (backend/app/specs/builds.py runner_status).
-export type RunnerStatus = { everSeen: boolean; connected: boolean; seenAt: string | null; keyName: string | null; noPush: boolean; tests: boolean };
+export type RunnerStatus = { repoConnected?: boolean; everSeen: boolean; connected: boolean; seenAt: string | null; keyName: string | null; noPush: boolean; tests: boolean };
 
 export type SpecRole = "reader" | "product" | "developer" | "lead";
 export type SpecCan = { write_spec: boolean; decide_spec: boolean; build: boolean; work: boolean; decide_code: boolean; plan: boolean; discuss: boolean };

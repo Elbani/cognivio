@@ -9,12 +9,15 @@ import { Coach, Term, Why } from "../guidance";
 
 const COLUMNS: ChangeStatus[] = ["proposed", "in_progress", "merged"];
 
-export function ChangesView({ token, teamId, can, requiredApprovals, currentUserId, selected, onSelect, onOpenRequirement, onSetupRunner }: {
+export function ChangesView({ token, teamId, can, requiredApprovals, blockSelfApproval, requirePlan, currentUserId, selected, onSelect, onOpenRequirement, onSetupRunner }: {
   token: string;
   teamId: string;
   /** What the signed-in person may do here. Each action below asks for the right it needs. */
   can: SpecCan;
   requiredApprovals: number;
+  /** Project rules, set under Spec, Setup. */
+  blockSelfApproval: boolean;
+  requirePlan: boolean;
   currentUserId: string | null;
   selected: string | null;
   onSelect: (name: string | null) => void;
@@ -40,7 +43,7 @@ export function ChangesView({ token, teamId, can, requiredApprovals, currentUser
   if (selected) {
     const c = changes.find((x) => x.name === selected);
     if (!c) return <div className="ws-empty-sm">Change not found. <button className="ws-linklike" onClick={() => onSelect(null)}>Back</button></div>;
-    return <ChangeDetail token={token} teamId={teamId} change={c} can={can} onSetupRunner={onSetupRunner} requiredApprovals={requiredApprovals} currentUserId={currentUserId} onChanged={load} onBack={() => onSelect(null)} onOpenRequirement={onOpenRequirement} />;
+    return <ChangeDetail token={token} teamId={teamId} change={c} can={can} onSetupRunner={onSetupRunner} requiredApprovals={requiredApprovals} blockSelfApproval={blockSelfApproval} requirePlan={requirePlan} currentUserId={currentUserId} onChanged={load} onBack={() => onSelect(null)} onOpenRequirement={onOpenRequirement} />;
   }
 
   const dialogs = dialog && (
@@ -110,8 +113,8 @@ function ChangeCard({ c, onOpen }: { c: Change; onOpen: () => void }) {
   );
 }
 
-function ChangeDetail({ token, teamId, change, can, onSetupRunner, requiredApprovals, currentUserId, onChanged, onBack, onOpenRequirement }: {
-  token: string; teamId: string; change: Change; can: SpecCan; onSetupRunner: () => void; requiredApprovals: number; currentUserId: string | null;
+function ChangeDetail({ token, teamId, change, can, onSetupRunner, requiredApprovals, blockSelfApproval, requirePlan, currentUserId, onChanged, onBack, onOpenRequirement }: {
+  token: string; teamId: string; change: Change; can: SpecCan; onSetupRunner: () => void; requiredApprovals: number; blockSelfApproval: boolean; requirePlan: boolean; currentUserId: string | null;
   onChanged: () => void; onBack: () => void; onOpenRequirement: (key: string) => void;
 }) {
   const [lint, setLint] = useState<Lint | null>(null);
@@ -140,7 +143,10 @@ function ChangeDetail({ token, teamId, change, can, onSetupRunner, requiredAppro
     apiRequest<{ comments: Comment[] }>(`/api/teams/${teamId}/changes/${change.name}/comments`, { token })
       .then((c) => setComments(c.comments)).catch(() => undefined);
   }
-  const approvals = change.approvals ?? [];
+  // With the rule on, the writers of a change cannot approve it and theirs do not count.
+  const isAuthor = (id: string | null) => blockSelfApproval && id !== null && (change.authors ?? []).includes(id);
+  const iWrote = isAuthor(currentUserId);
+  const approvals = (change.approvals ?? []).filter((a) => !isAuthor(a.userId));
   // Whether a runner is there to pick the work up. Asked again while something is waiting
   // for one, and the change is reloaded then too, so the screen moves on by itself.
   const [runner, setRunner] = useState<RunnerStatus | null>(null);
@@ -225,7 +231,7 @@ function ChangeDetail({ token, teamId, change, can, onSetupRunner, requiredAppro
                 <div onClick={(e) => { (e.currentTarget.closest("details") as HTMLDetailsElement).open = false; }}>
                   {change.status === "proposed" && can.work && <button onClick={() => setStatus("in_progress")}><b>Start</b><span>Agents can claim tasks</span></button>}
                   {editable && can.write_spec && <button onClick={() => setEditing(true)}><b>Edit</b><span>Summary, design note, and deltas</span></button>}
-                  {editable && <button onClick={() => approve(!iApproved)}><b>{iApproved ? "Withdraw approval" : "Approve"}</b><span>{requiredApprovals > 0 ? `${approvals.length}/${requiredApprovals} approvals` : `${approvals.length} approval${approvals.length === 1 ? "" : "s"}`}</span></button>}
+                  {editable && <button disabled={iWrote} onClick={() => approve(!iApproved)}><b>{iApproved ? "Withdraw approval" : "Approve"}</b><span>{iWrote ? "You wrote this, so someone else approves it" : requiredApprovals > 0 ? `${approvals.length}/${requiredApprovals} approvals` : `${approvals.length} approval${approvals.length === 1 ? "" : "s"}`}</span></button>}
                   {editable && can.work && <button disabled={approvals.length < requiredApprovals} onClick={() => { if (confirm("Mark merged? Added and modified deltas become the live requirements; removed ones are retired.")) setStatus("merged"); }}><b>Mark merged</b><span>{approvals.length < requiredApprovals ? `Needs ${requiredApprovals} approval(s)` : "Deltas become the live spec"}</span></button>}
                   {change.status !== "archived" ? <button onClick={() => setStatus("archived")}><b>Archive</b><span>Hide without merging</span></button> : <button onClick={() => setStatus("proposed")}><b>Reopen</b><span>Back to proposed</span></button>}
                   <div className="ws-menu-info"><b>{change.name}</b><span>{change.sourceFormat ?? "proposal"}{change.sourcePath ? ` · ${change.sourcePath}` : ""}</span></div>
@@ -247,12 +253,12 @@ function ChangeDetail({ token, teamId, change, can, onSetupRunner, requiredAppro
 
       {!editing && change.status !== "archived" && (
         <Lifecycle change={change} openQuestions={openQ.length} verdicts={verdicts} requiredApprovals={requiredApprovals} approvals={approvals.length} iApproved={iApproved}
-          canWork={can.work} canApprove={can.discuss} busy={!!busy} onStart={() => setStatus("in_progress")} onApprove={() => approve(true)}
+          canWork={can.work} canApprove={can.discuss && !iWrote} iWrote={iWrote} busy={!!busy} onStart={() => setStatus("in_progress")} onApprove={() => approve(true)}
           onMerge={() => { if (confirm("Mark merged? Added and modified deltas become the live requirements; removed ones are retired.")) setStatus("merged"); }} />
       )}
 
       {!editing && (change.status === "proposed" || change.status === "in_progress" || change.build) && (
-        <BuildBar change={change} canPlan={can.plan} canBuild={can.build} busy={!!busy} openQuestions={openQ.length} runner={runner} onSetupRunner={onSetupRunner}
+        <BuildBar change={change} requirePlan={requirePlan} canPlan={can.plan} canBuild={can.build} busy={!!busy} openQuestions={openQ.length} runner={runner} onSetupRunner={onSetupRunner}
           onQueue={(phase) => act("build", () => apiRequest(`/api/teams/${teamId}/changes/${change.name}/build`, { method: "POST", token, body: { phase } }))}
           onCancel={() => act("build", () => apiRequest(`/api/teams/${teamId}/changes/${change.name}/build`, { method: "DELETE", token }))} />
       )}
@@ -480,9 +486,9 @@ function ChangeDetail({ token, teamId, change, can, onSetupRunner, requiredAppro
 // Where this change is in its life, and the one thing that moves it forward. Steps:
 // proposed -> planned (questions answered, tasks exist) -> built (tasks done) -> verified
 // (verdicts recorded for its requirements) -> approved -> merged.
-function Lifecycle({ change, openQuestions, verdicts, requiredApprovals, approvals, iApproved, canWork, canApprove, busy, onStart, onApprove, onMerge }: {
+function Lifecycle({ change, openQuestions, verdicts, requiredApprovals, approvals, iApproved, canWork, canApprove, iWrote, busy, onStart, onApprove, onMerge }: {
   change: Change; openQuestions: number; verdicts: Record<string, number>; requiredApprovals: number; approvals: number; iApproved: boolean;
-  canWork: boolean; canApprove: boolean; busy: boolean; onStart: () => void; onApprove: () => void; onMerge: () => void;
+  canWork: boolean; canApprove: boolean; iWrote: boolean; busy: boolean; onStart: () => void; onApprove: () => void; onMerge: () => void;
 }) {
   const tasks = change.tasks ?? [];
   const merged = change.status === "merged";
@@ -517,7 +523,7 @@ function Lifecycle({ change, openQuestions, verdicts, requiredApprovals, approva
       action: change.status === "proposed" && canWork ? { label: "Start", onClick: onStart } : undefined };
   }
   else if (verdictTotal === 0) now = { title: "Verify before the PR", text: "Tasks are done but no verdicts exist for these requirements. Ask the agent to verify the diff against the acceptance criteria.", prompt: verifyPrompt };
-  else if (!approved) now = { title: `Needs ${requiredApprovals - approvals} more approval${requiredApprovals - approvals === 1 ? "" : "s"}`, text: "Read the deltas and the review thread, then approve. Approvals reset if the deltas are edited.",
+  else if (!approved) now = { title: `Needs ${requiredApprovals - approvals} more approval${requiredApprovals - approvals === 1 ? "" : "s"}`, text: iWrote ? "You wrote or edited this change, so someone else has to approve it." : "Read the deltas and the review thread, then approve. Approvals reset if the text is edited.",
     action: canApprove && !iApproved ? { label: "Approve", onClick: onApprove } : undefined };
   else now = { title: "Ready to merge", text: "Built, verified, and approved. Merging makes the added and modified deltas the live requirements.", action: canWork ? { label: "Mark merged", onClick: onMerge } : undefined };
 
@@ -551,8 +557,8 @@ function Lifecycle({ change, openQuestions, verdicts, requiredApprovals, approva
 const PHASE_DOING: Record<string, string> = { plan: "planning this", build: "building this", verify: "checking the build" };
 const PHASE_NEXT: Record<string, string> = { plan: "a plan", build: "the build", verify: "the independent check" };
 
-function BuildBar({ change, canPlan, canBuild, busy, openQuestions, runner, onSetupRunner, onQueue, onCancel }: {
-  change: Change; canPlan: boolean; canBuild: boolean; busy: boolean; openQuestions: number; runner: RunnerStatus | null; onSetupRunner: () => void;
+function BuildBar({ change, requirePlan, canPlan, canBuild, busy, openQuestions, runner, onSetupRunner, onQueue, onCancel }: {
+  change: Change; requirePlan: boolean; canPlan: boolean; canBuild: boolean; busy: boolean; openQuestions: number; runner: RunnerStatus | null; onSetupRunner: () => void;
   onQueue: (phase: "plan" | "build") => void; onCancel: () => void;
 }) {
   const b = change.build;
@@ -574,7 +580,8 @@ function BuildBar({ change, canPlan, canBuild, busy, openQuestions, runner, onSe
   }
   else if (b?.state === "running") { title = `An agent is ${PHASE_DOING[phase]}`; text = `Picked up by ${b.claimedBy || "a runner"}${b.claimedAt ? " " + timeAgo(b.claimedAt) : ""}.`; }
   else if (b?.state === "planned") { title = openQuestions > 0 ? "The plan is back, with questions for you" : canBuild ? "The plan is ready for your approval" : "The plan is ready"; text = openQuestions > 0 ? waitingOnAnswers : canBuild ? "Read the plan. Approving it starts the build." : "Read the plan. If it is not what you meant, fix the spec and plan again."; }
-  else if (b?.state === "review") { title = contradicted > 0 ? "Built, but the check found problems" : "Ready for a developer to review"; text = b.prUrl ? "A pull request is open. The verdicts per requirement are under Spec review." : `The work is on branch ${b.branch || "spec/" + change.name}. Open a pull request from it to review.`; }
+  else if (b?.state === "review" && b.merged) { title = change.status === "merged" ? "Built and merged" : "The pull request is merged, the change is still open"; text = change.status === "merged" ? "The requirements of this change are now part of the spec." : b.mergeNote || ""; }
+  else if (b?.state === "review") { title = contradicted > 0 ? "Built, but the check found problems" : "Ready for a developer to review"; text = b.prUrl ? "A pull request is open. The verdicts per requirement are under Spec review." + (runner?.repoConnected ? " When it is merged, this change is marked as merged too." : "") : `The work is on branch ${b.branch || "spec/" + change.name}. Open a pull request from it to review.`; }
   else if (b?.state === "failed") { title = `The ${phase === "verify" ? "check" : phase} failed`; text = "Read what the runner reported, fix the spec or the setup, and try again."; }
   return (
     <div className={`sp-build sp-build-${b?.state ?? "idle"}${b?.state === "review" && contradicted > 0 ? " sp-build-warn" : ""}`} data-build={b?.state ?? "idle"} data-phase={b ? phase : ""}>
@@ -615,7 +622,7 @@ function BuildBar({ change, canPlan, canBuild, busy, openQuestions, runner, onSe
         {live && !b && (
           <>
             {canPlan && <button className="ws-btn sm primary" disabled={busy || noReqs} onClick={() => onQueue("plan")}>Plan with an agent</button>}
-            {canBuild && <button className="ws-btn sm" disabled={busy || noReqs || openQuestions > 0} title={waitingOnAnswers || "Skip the plan. Fine for a small, clear change."}
+            {canBuild && !requirePlan && <button className="ws-btn sm" disabled={busy || noReqs || openQuestions > 0} title={waitingOnAnswers || "Skip the plan. Fine for a small, clear change."}
               onClick={() => { if (confirm("Build without a plan? The agent starts writing code right away, and nobody has checked first whether the spec has gaps.")) onQueue("build"); }}>Build without a plan</button>}
           </>
         )}
@@ -627,7 +634,7 @@ function BuildBar({ change, canPlan, canBuild, busy, openQuestions, runner, onSe
         )}
         {live && (b?.state === "failed" || b?.state === "review") && (
           <>
-            {canBuild && <button className="ws-btn sm" disabled={busy || openQuestions > 0} title={waitingOnAnswers} onClick={() => onQueue("build")}>Build again</button>}
+            {canBuild && (!requirePlan || b.plan) && <button className="ws-btn sm" disabled={busy || openQuestions > 0} title={waitingOnAnswers} onClick={() => onQueue("build")}>Build again</button>}
             {canPlan && <button className="ws-btn sm" disabled={busy} onClick={() => onQueue("plan")}>Plan again</button>}
           </>
         )}

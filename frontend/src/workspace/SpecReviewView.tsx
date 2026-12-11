@@ -17,11 +17,12 @@ export const REVIEW_TABS: { id: ReviewTab; label: string }[] = [
 // Review is everything downstream of a verdict, in one place. It absorbed the old Home
 // dashboard and the old Insights section: what needs a person, what has been proven, and
 // whether the loop is working are three views of the same subject, not three destinations.
-export function ReviewView({ token, teamId, can, requiredApprovals, guide, activity, tab, onTab, onGoTarget, onOpenRequirement, onOpenChange }: {
+export function ReviewView({ token, teamId, can, requiredApprovals, blockSelfApproval, guide, activity, tab, onTab, onGoTarget, onOpenRequirement, onOpenChange }: {
   token: string;
   teamId: string;
   can: SpecCan;
   requiredApprovals: number;
+  blockSelfApproval: boolean;
   guide: Guide | null;
   activity: AuditEntry[];
   tab: ReviewTab;
@@ -30,18 +31,21 @@ export function ReviewView({ token, teamId, can, requiredApprovals, guide, activ
   onOpenRequirement: (key: string) => void;
   onOpenChange: (name: string) => void;
 }) {
+  // With the rule on, approvals by the writers of a change do not count.
+  const count = (c: Change) => (c.approvals ?? []).filter((a) => !blockSelfApproval || !(c.authors ?? []).includes(a.userId)).length;
   const [awaiting, setAwaiting] = useState<Change[]>([]);
   const [attention, setAttention] = useState<{ recons: number; questions: number } | null>(null);
 
   useEffect(() => {
     apiRequest<{ changes: Change[] }>(`/api/teams/${teamId}/changes`, { token })
-      .then((p) => setAwaiting(p.changes.filter((c) => (c.status === "proposed" || c.status === "in_progress") && (c.approvals?.length ?? 0) < requiredApprovals)))
+      .then((p) => setAwaiting(p.changes.filter((c) => (c.status === "proposed" || c.status === "in_progress") && count(c) < requiredApprovals)))
       .catch(() => setAwaiting([]));
     Promise.all([
       apiRequest<{ reconciliations: unknown[] }>(`/api/teams/${teamId}/reconciliations?status=open`, { token }).then((p) => p.reconciliations.length).catch(() => 0),
       apiRequest<{ questions: unknown[] }>(`/api/teams/${teamId}/questions?status=open`, { token }).then((p) => p.questions.length).catch(() => 0)
     ]).then(([recons, questions]) => setAttention({ recons, questions }));
-  }, [teamId, token, requiredApprovals]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [teamId, token, requiredApprovals, blockSelfApproval]);
 
   const needsMe = (attention ? attention.recons + attention.questions : 0) + (requiredApprovals > 0 ? awaiting.length : 0);
   const tabs = REVIEW_TABS.map((t) => (t.id === "inbox" ? { ...t, count: needsMe } : t));
@@ -60,7 +64,7 @@ export function ReviewView({ token, teamId, can, requiredApprovals, guide, activ
               {awaiting.map((c) => (
                 <div className="ws-attn-row" key={c.id} onClick={() => onOpenChange(c.name)}>
                   <span className="t">{c.title} <span className="spec-sub">{c.deltas.length} delta{c.deltas.length === 1 ? "" : "s"}</span></span>
-                  <span className="meta">{c.approvals?.length ?? 0}/{requiredApprovals} · updated {timeAgo(c.updatedAt)}</span>
+                  <span className="meta">{count(c)}/{requiredApprovals} · updated {timeAgo(c.updatedAt)}</span>
                 </div>
               ))}
             </Section>

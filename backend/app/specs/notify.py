@@ -2,7 +2,7 @@
 
 Team setting `notifications`: {"slackWebhookUrl": str|None, "emailTo": [str], "events": [str]}.
 Email goes only to members of the organization, and all text in it is escaped.
-Events: contradiction, question, change.proposed, change.merged. Everything here is
+Events: see EVENTS. Everything here is
 best-effort and scheduled off the request path; a failure is logged, never raised.
 """
 
@@ -27,7 +27,7 @@ logger = logging.getLogger("app.notify")
 # A project sends at most this many notification emails an hour.
 EMAILS_PER_HOUR = 60
 
-EVENTS = ("contradiction", "question", "change.proposed", "change.merged")
+EVENTS = ("contradiction", "question", "build.planned", "build.review", "build.failed", "change.proposed", "change.merged")
 
 
 def _url(path: str) -> str:
@@ -122,6 +122,26 @@ async def questions(db: AsyncIOMotorDatabase, team_id: str, change_name: str | N
         else "New question" + (f" on {change_name}" if change_name else ""),
         " / ".join(texts),
         f"/app?view=spec&tab=changes&change={quote(change_name)}" if change_name else "/app?view=review",
+    )
+
+
+async def build(db: AsyncIOMotorDatabase, team_id: str, change_name: str, title: str, state: str, phase: str, problems: int = 0) -> dict:
+    """A build reached a point where a person is needed. What the runner reported is left
+    out: it can quote code or a log, and this goes to a chat channel."""
+    what = {"plan": "plan", "build": "build", "verify": "check"}.get(phase, "build")
+    head, text = {
+        "planned": (f"Plan ready: {title}", "A developer can read the plan and start the build."),
+        "review": (f"Ready for review: {title}", "The build is done and waits for a developer to review it."
+                   + (f" The check found {problems} contradiction(s) with the spec." if problems else "")),
+        "failed": (f"The {what} failed: {title}", "Open the change to read what the runner reported."),
+    }[state]
+    return await notify(db, team_id, f"build.{state}", head, text, f"/app?view=spec&tab=changes&change={quote(change_name)}")
+
+
+async def merge_waiting(db: AsyncIOMotorDatabase, team_id: str, change_name: str, title: str, reason: str) -> dict:
+    return await notify(
+        db, team_id, "change.merged", f"Pull request merged, change still open: {title}", reason,
+        f"/app?view=spec&tab=changes&change={quote(change_name)}",
     )
 
 

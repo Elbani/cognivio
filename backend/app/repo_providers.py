@@ -254,6 +254,51 @@ async def last_commit_dates(cfg: dict, paths: list[str], cap: int = 60) -> dict[
     return out
 
 
+async def merged_pull_request(cfg: dict, branch: str, since: datetime | None) -> dict | None:
+    """The pull request from `branch` that was merged into the default branch after
+    `since`, as {url, at}, or None. A fork's branch of the same name does not count."""
+    base_branch = cfg.get("defaultBranch") or "main"
+    async with httpx.AsyncClient(timeout=20.0, headers=_headers(cfg)) as c:
+        try:
+            if cfg["provider"] == "github":
+                owner = cfg["projectPath"].split("/")[0]
+                r = await c.get(
+                    f"{_api_base(cfg)}/repos/{cfg['projectPath']}/pulls",
+                    params={"state": "closed", "head": f"{owner}:{branch}", "base": base_branch, "sort": "updated", "direction": "desc", "per_page": 20},
+                )
+            else:
+                r = await c.get(
+                    f"{_api_base(cfg)}/projects/{_gl_project(cfg)}/merge_requests",
+                    params={"state": "merged", "source_branch": branch, "target_branch": base_branch, "order_by": "updated_at", "per_page": 20},
+                )
+        except httpx.HTTPError as e:
+            raise RepoError(f"Could not reach the Git host: {e}") from e
+    if r.status_code in (401, 403, 404):
+        raise RepoError(_PR_ACCESS_HINT)
+    if r.status_code >= 400:
+        raise RepoError(f"Could not list pull requests (HTTP {r.status_code}).")
+    return pick_merged(cfg["provider"], r.json(), branch, base_branch, since)
+
+
+def pick_merged(provider: str, rows: list[dict], branch: str, base_branch: str, since: datetime | None) -> dict | None:
+    """Pure half of `merged_pull_request`: the host's filters are checked again here."""
+    for p in rows:
+        at = _parse_iso(p.get("merged_at"))
+        if at is None or (since is not None and at <= since):
+            continue
+        if provider == "github":
+            head, base = p.get("head") or {}, p.get("base") or {}
+            repo_id = (head.get("repo") or {}).get("id")
+            ours = repo_id is not None and repo_id == (base.get("repo") or {}).get("id")
+            names, url = (head.get("ref"), base.get("ref")), p.get("html_url")
+        else:
+            ours = p.get("source_project_id") is not None and p.get("source_project_id") == p.get("target_project_id")
+            names, url = (p.get("source_branch"), p.get("target_branch")), p.get("web_url")
+        if ours and names == (branch, base_branch) and url:
+            return {"url": url, "at": at}
+    return None
+
+
 # --- Review comments on merged pull requests ---
 #
 # A reviewer correcting a change is the team saying "we do not do it this way here".

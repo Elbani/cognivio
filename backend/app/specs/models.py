@@ -187,6 +187,8 @@ class ChangeOut(BaseModel):
     issueUrl: str | None = None
     issueKey: str | None = None
     approvals: list[dict[str, Any]] = Field(default_factory=list)
+    # User ids of the people who wrote or edited the text. See Team.blockSelfApproval.
+    authors: list[str] = Field(default_factory=list)
     commentCount: int = 0
     # Set while an agent builds this change. See app/specs/builds.py.
     build: dict[str, Any] | None = None

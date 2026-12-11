@@ -619,7 +619,7 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
                   <ExportSection token={token} teamId={teamId!} />
                 </div>
               ) : specTab === "changes" ? (
-                <ChangesView token={token} teamId={teamId!} can={specCan} requiredApprovals={currentTeam?.requiredApprovals ?? 0} currentUserId={user?.id ?? null}
+                <ChangesView token={token} teamId={teamId!} can={specCan} requiredApprovals={currentTeam?.requiredApprovals ?? 0} blockSelfApproval={Boolean(currentTeam?.blockSelfApproval)} requirePlan={Boolean(currentTeam?.requirePlan)} currentUserId={user?.id ?? null}
                   selected={selectedChange} onSelect={(n) => setSelectedChange(n)} onOpenRequirement={openRequirement}
                   onSetupRunner={() => { setSelectedChange(null); setSpecTab("setup"); }} />
               ) : (
@@ -628,7 +628,7 @@ export function Workspace({ token, user, ui = "terminal", selfHosted = false, co
               )}
             </>
           ) : view === "specreview" ? (
-            <SpecReviewView token={token} teamId={teamId!} can={specCan} requiredApprovals={currentTeam?.requiredApprovals ?? 0} guide={guide} activity={activity}
+            <SpecReviewView token={token} teamId={teamId!} can={specCan} requiredApprovals={currentTeam?.requiredApprovals ?? 0} blockSelfApproval={Boolean(currentTeam?.blockSelfApproval)} guide={guide} activity={activity}
               tab={specReviewTab} onTab={setSpecReviewTab} onGoTarget={goTarget} onOpenRequirement={openRequirement} onOpenChange={openChange} />
           ) : view === "repo" ? (
             <RepoView token={token} teamId={teamId!} canManage={canManage} canEdit={canEdit} onOpen={openMemory}

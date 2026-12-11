@@ -75,7 +75,11 @@ async def clear_approvals(db: AsyncIOMotorDatabase, change_id: str) -> None:
 
 def merge_blocked_reason(team: dict, change: dict) -> str | None:
     required = int(team.get("requiredApprovals") or 0)
-    have = len(valid_approvals(change))
+    approvals = valid_approvals(change)
+    if team.get("blockSelfApproval"):
+        approvals = [a for a in approvals if a.get("userId") not in (change.get("authors") or [])]
+    have = len(approvals)
     if have < required:
-        return f"This team requires {required} approval(s) before merging; this change has {have}."
+        others = " by people who did not write it" if team.get("blockSelfApproval") else ""
+        return f"This team requires {required} approval(s){others} before merging; this change has {have}."
     return None

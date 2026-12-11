@@ -115,6 +115,14 @@ async def answer_question(
         "answeredAt": _now(),
     }
     await db.spec_questions.update_one({"_id": qid}, {"$set": update})
+    name = q.get("changeName")
+    if q.get("status") == "open" and name and not await db.spec_questions.count_documents({"teamId": team_id, "changeName": name, "status": "open"}, limit=1):
+        c = await db.changes.find_one({"teamId": team_id, "name": name, "build.state": "planned"}, {"title": 1})
+        if c is not None:
+            from app.specs import notify
+            from app.specs.hooks import schedule
+
+            schedule(notify.build(db, team_id, name, c.get("title") or name, "planned", "plan"))
     return {**q, **update}
 
 

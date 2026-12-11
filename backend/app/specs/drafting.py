@@ -253,7 +253,7 @@ async def extract_from_repos(db: AsyncIOMotorDatabase, org_id: str, team_id: str
     return draft
 
 
-async def apply_draft(db: AsyncIOMotorDatabase, org_id: str, team_id: str, draft: dict, name: str | None, actor: str) -> dict:
+async def apply_draft(db: AsyncIOMotorDatabase, org_id: str, team_id: str, draft: dict, name: str | None, actor: str, author: str | None = None) -> dict:
     """Turn a draft into a proposed change plus its questions."""
     from app.specs.workflow import ask_questions
 
@@ -270,7 +270,7 @@ async def apply_draft(db: AsyncIOMotorDatabase, org_id: str, team_id: str, draft
             delta=r["delta"], group=r["group"],
         ) for r in draft.get("requirements", [])],
     )
-    change = await service.propose_change(db, org_id, team_id, payload)
+    change = await service.propose_change(db, org_id, team_id, payload, author)
     # Cited files from the draft go on the proposed rows (propose_change derives them from text only).
     for r in draft.get("requirements", []):
         if r.get("files"):

@@ -590,7 +590,7 @@ python3 cognivio_runner.py --url ${BASE} --team ${projectId} --repo . \
         <li>Its questions appear under <b>Work</b>. Answer each one, or dismiss it. The build stays blocked while a
           question is open, so the agent never has to guess.</li>
         <li>Not happy with the plan? Fix the spec and click <b>Plan again</b>. For a small, clear change you can
-          skip all of this with <b>Build without a plan</b>.</li>
+          skip all of this with <b>Build without a plan</b>, unless your project requires one.</li>
       </ol>
 
       <h3>Step 5: build and check</h3>
@@ -614,8 +614,10 @@ python3 cognivio_runner.py --url ${BASE} --team ${projectId} --repo . \
         <li>Open <b>Spec review</b>. Every contradicted criterion waits there for a decision:
           <b> Code is right</b> changes the spec, <b>Spec is right</b> creates a task to fix the code, and
           <b> Dismiss</b> records a false alarm.</li>
-        <li>When the pull request is merged, open the change, choose <b>More</b> and <b>Mark merged</b>. Its
-          requirements are now part of the spec, and agents get them on every later task that touches that code.</li>
+        <li>Merge the pull request. If the repo is connected on the <b>Repo</b> page, Cognivio notices within a few
+          minutes of you opening <b>Changes</b> or while a runner is on, and marks the change as merged. If something
+          is left to decide, the change says what. Without a connected repo, choose <b>More</b>, <b>Mark merged</b>.</li>
+        <li>The requirements are now part of the spec, and agents get them on every later task that touches that code.</li>
       </ol>
 
       <h3>Without the runner</h3>
@@ -631,9 +633,11 @@ python3 cognivio_runner.py --url ${BASE} --team ${projectId} --repo . \
       <ul>
         <li><b>Import</b> spec files a repo already has: OpenSpec, Spec Kit, Kiro, or markdown with
           <code> ### Requirement:</code> headings.</li>
-        <li><b>Approvals</b> a change needs before it can be marked merged.</li>
+        <li><b>Review policy</b>: how many approvals a change needs before it can be merged, whether people can approve
+          what they wrote, and whether a build needs a plan.</li>
         <li><b>Test results from CI</b>, so a failing test shows up against the requirement it covers.</li>
-        <li><b>Notifications</b> to Slack or email, and <b>Export</b> of the spec back to files.</li>
+        <li><b>Notifications</b> to Slack or email, for example when a plan is ready, a build waits for review or
+          something failed. Pick the events there. And <b>Export</b> of the spec back to files.</li>
       </ul>
 
       <h3>If something does not work</h3>
