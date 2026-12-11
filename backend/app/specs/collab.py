@@ -1,8 +1,8 @@
 """Review collaboration on changes: comment threads, approvals, and the merge gate.
 
 A team can require N approvals before a change merges (team setting `requiredApprovals`,
-default 0). Approvals are per person and are cleared when the deltas are edited, so a
-sign-off always refers to the text that was reviewed.
+default 0). Approvals are per person and stop counting when the text changes (see
+fingerprint.py), so a sign-off always refers to the text that was reviewed.
 """
 
 from __future__ import annotations
@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ASCENDING, DESCENDING
+
+from app.specs.fingerprint import spec_hash, valid_approvals
 
 
 async def create_indexes(db: AsyncIOMotorDatabase) -> None:
@@ -59,9 +61,9 @@ async def approve(db: AsyncIOMotorDatabase, team_id: str, change_name: str, user
     change = await db.changes.find_one({"teamId": team_id, "name": change_name})
     if change is None:
         return None
-    approvals = [a for a in change.get("approvals", []) if a.get("userId") != user_id]
+    approvals = [a for a in valid_approvals(change) if a.get("userId") != user_id]
     if on:
-        approvals.append({"userId": user_id, "email": email, "at": datetime.now(timezone.utc)})
+        approvals.append({"userId": user_id, "email": email, "at": datetime.now(timezone.utc), "specHash": spec_hash(change)})
     await db.changes.update_one({"_id": change["_id"]}, {"$set": {"approvals": approvals, "updatedAt": datetime.now(timezone.utc)}})
     return {**change, "approvals": approvals}
 
@@ -73,7 +75,7 @@ async def clear_approvals(db: AsyncIOMotorDatabase, change_id: str) -> None:
 
 def merge_blocked_reason(team: dict, change: dict) -> str | None:
     required = int(team.get("requiredApprovals") or 0)
-    have = len(change.get("approvals", []))
+    have = len(valid_approvals(change))
     if have < required:
         return f"This team requires {required} approval(s) before merging; this change has {have}."
     return None

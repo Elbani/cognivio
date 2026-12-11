@@ -14,6 +14,13 @@ from tests.test_specs_api import OPENSPEC_FILES, _key
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("spec_on")]
 
+
+@pytest.fixture(autouse=True)
+def server_admin(monkeypatch):
+    """Linking a GitHub App installation is for administrators of the server."""
+    monkeypatch.setattr(settings, "admin_emails", "test@example.com")
+
+
 SECRET = "whsec-test"
 
 

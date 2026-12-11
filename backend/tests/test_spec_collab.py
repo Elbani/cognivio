@@ -98,7 +98,7 @@ async def test_notifications_slack_and_email(client, auth_headers, workspace, mo
     monkeypatch.setattr(notify.httpx, "AsyncClient", FakeClient)
     monkeypatch.setattr(notify, "send_email", fake_send)
 
-    r = await client.patch(f"/api/teams/{tid}", json={"notifications": {"slackWebhookUrl": "https://hooks.slack.com/services/x", "emailTo": ["pm@example.com"], "events": ["contradiction", "question"]}}, headers=auth_headers)
+    r = await client.patch(f"/api/teams/{tid}", json={"notifications": {"slackWebhookUrl": "https://hooks.slack.com/services/x", "emailTo": ["test@example.com"], "events": ["contradiction", "question"]}}, headers=auth_headers)
     assert r.status_code == 200 and r.json()["notifications"]["events"] == ["contradiction", "question"]
 
     from app.db.database import get_db
@@ -106,7 +106,7 @@ async def test_notifications_slack_and_email(client, auth_headers, workspace, mo
     out = await notify.contradiction(get_db(), tid, "auth/x", "acme/app#1", "returns 401")
     assert out["sent"] is True and out["slack"] is True and out["email"] == 1
     assert "Contradiction on auth/x" in posted[0]["json"]["text"]
-    assert emails[0] == ("pm@example.com", "[Cognivio] Contradiction on auth/x")
+    assert emails[0] == ("test@example.com", "[Cognivio] Contradiction on auth/x")
 
     # a disabled event sends nothing
     quiet = await notify.change_status(get_db(), tid, "c", "C", "merged")

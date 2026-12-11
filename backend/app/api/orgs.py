@@ -401,6 +401,16 @@ async def update_team(payload: TeamUpdate, ctx: TeamCtx, db: Db) -> TeamOut:
             from app.api import repos as repos_api
 
             await repos_api.ensure_public_url(n.slackWebhookUrl)  # the server posts to this URL
+        if n.emailTo:
+            from app.specs.notify import member_emails
+
+            allowed = await member_emails(db, ctx.org_id)
+            outside = [str(e) for e in n.emailTo if str(e).lower() not in allowed]
+            if outside:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Notifications can only go to members of this organization. Not a member: {', '.join(outside)}",
+                )
         update["notifications"] = {
             "slackWebhookUrl": n.slackWebhookUrl, "emailTo": [str(e) for e in n.emailTo],
             "events": [e for e in n.events if e in ("contradiction", "question", "change.proposed", "change.merged")],

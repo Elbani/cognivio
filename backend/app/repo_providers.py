@@ -274,6 +274,11 @@ def _is_bot(name: str | None, kind: str | None = None, flag: bool = False) -> bo
     return flag or kind == "Bot" or name.endswith("[bot]") or name.endswith("-bot") or name.startswith("project_")
 
 
+# GitHub's words for people the repository trusts. On a public repository anyone can comment,
+# and a comment ends up in front of the team's agents.
+_TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
+
+
 def _keep_thread(body: str, author: str | None, pr_author: str | None, bot: bool) -> bool:
     """Whether a thread's first comment can hold a rule: written by a human reviewer
     (not a bot, not the author annotating their own change) and long enough to say
@@ -287,6 +292,9 @@ def github_threads(pr: dict, comments: list[dict]) -> list[dict]:
     """Group a pull request's inline review comments into threads (first comment plus
     replies) and keep the ones worth queueing. Pure, so it is unit tested."""
     pr_author = (pr.get("user") or {}).get("login")
+    # On a private repository everyone who can comment was let in by the team.
+    if ((pr.get("base") or {}).get("repo") or {}).get("private") is not True:
+        comments = [c for c in comments if c.get("author_association") in _TRUSTED]
     roots: dict[int, dict] = {}
     for c in sorted(comments, key=lambda c: c.get("created_at") or ""):
         user = c.get("user") or {}
@@ -316,13 +324,17 @@ def github_threads(pr: dict, comments: list[dict]) -> list[dict]:
     return list(roots.values())
 
 
-def gitlab_threads(mr: dict, discussions: list[dict]) -> list[dict]:
+def gitlab_threads(mr: dict, discussions: list[dict], members: set[str] | None = None) -> list[dict]:
     """The GitLab counterpart of `github_threads`: one thread per discussion whose first
-    note is an inline diff note by a human reviewer."""
+    note is an inline diff note by a human reviewer. `members` limits it to notes by those
+    usernames (None means the project is private, so anyone in it counts)."""
     mr_author = (mr.get("author") or {}).get("username")
     out: list[dict] = []
     for d in discussions:
         notes = [n for n in d.get("notes") or [] if not n.get("system")]
+        if members is not None:
+            notes = [n for n in notes if (n.get("author") or {}).get("username") in members] if (
+                notes and ((notes[0].get("author") or {}).get("username") in members)) else []
         if not notes or notes[0].get("type") != "DiffNote":
             continue
         first = notes[0]
@@ -357,6 +369,25 @@ _PR_ACCESS_HINT = (
 )
 
 
+async def _gitlab_members(c: httpx.AsyncClient, base: str) -> set[str] | None:
+    """Usernames with at least the Reporter role, or None for a private project."""
+    r = await c.get(base)
+    if r.status_code >= 400:
+        raise RepoError(f"Could not read the project (HTTP {r.status_code}).")
+    if r.json().get("visibility") == "private":
+        return None
+    names: set[str] = set()
+    for page in range(1, 51):
+        r = await c.get(f"{base}/members/all", params={"per_page": 100, "page": page})
+        if r.status_code >= 400:
+            raise RepoError(f"Could not list the project's members (HTTP {r.status_code}).")
+        rows = r.json()
+        names |= {m["username"] for m in rows if int(m.get("access_level") or 0) >= 20}
+        if len(rows) < 100:
+            break
+    return names
+
+
 async def merged_review_threads(cfg: dict, since: datetime, max_prs: int = 20) -> tuple[list[dict], datetime]:
     """Review threads from pull requests merged after `since`, oldest merge first, at
     most `max_prs` pull requests per call. Returns the threads and the merge time of the
@@ -379,6 +410,7 @@ async def merged_review_threads(cfg: dict, since: datetime, max_prs: int = 20) -
             merged = [(p, _parse_iso(p.get("merged_at"))) for p in r.json()]
             merged = sorted(((p, at) for p, at in merged if at and at > since), key=lambda x: x[1])[:max_prs]
 
+            members = await _gitlab_members(c, base) if merged and cfg["provider"] == "gitlab" else None
             threads: list[dict] = []
             through = since
             for pr, merged_at in merged:
@@ -388,7 +420,7 @@ async def merged_review_threads(cfg: dict, since: datetime, max_prs: int = 20) -
                     rc = await c.get(f"{base}/merge_requests/{pr['iid']}/discussions", params={"per_page": 100})
                 if rc.status_code >= 400:
                     raise RepoError(f"Could not read review comments (HTTP {rc.status_code}).")
-                threads += github_threads(pr, rc.json()) if cfg["provider"] == "github" else gitlab_threads(pr, rc.json())
+                threads += github_threads(pr, rc.json()) if cfg["provider"] == "github" else gitlab_threads(pr, rc.json(), members)
                 through = merged_at
             return threads, through
         except httpx.HTTPError as e:

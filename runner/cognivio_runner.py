@@ -30,6 +30,12 @@ Options worth knowing:
     --base BRANCH     branch to start from (default: the repo's current branch)
     --allow TOOL      one more tool the build agent may use, for example 'Bash(npm run lint:*)'.
                       Repeat it as needed.
+    --keep-env NAME   pass one environment variable to the agents and the tests although its
+                      name looks like a secret. By default they do not get those.
+
+Agents and tests run as you. The runner keeps Claude's file tools inside the checkout and
+holds back secret-looking variables, but a test is a program: it can read your files. Use a
+machine, container or account that has nothing on it you would not show the code.
 
 For another agent, or full control, give the commands yourself. Each gets its instructions
 on standard input:
@@ -61,11 +67,49 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 # Tools the Claude Code preset gives each agent. A headless agent cannot ask for permission:
-# anything not listed here is refused, and the agent carries on without it.
-READ_TOOLS = ["Read", "Grep", "Glob"] + [f"mcp__cognivio__{t}" for t in (
+# anything not listed here is refused, and the agent carries on without it. Reading files is
+# not listed on purpose: Claude Code allows it inside the checkout by itself, and naming
+# `Read` here would allow it for every file on this machine.
+READ_TOOLS = [f"mcp__cognivio__{t}" for t in (
     "prime_context", "get_memory", "search_memory", "get_requirement", "list_requirements", "list_questions")]
-BUILD_TOOLS = ["Bash(git add:*)", "Bash(git commit:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "mcp__cognivio"]
+# The builder may not record verdicts (it would grade its own work), rewrite the spec it is
+# building, or delete docs.
+BUILD_TOOLS = ["Bash(git add:*)", "Bash(git commit:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)"] + READ_TOOLS + [
+    f"mcp__cognivio__{t}" for t in (
+        "list_teams", "read_map", "get_related", "ask_questions", "list_tasks", "claim_task", "complete_task", "release_task",
+        "write_memory", "verify_memory", "mark_helpful")]
+# Keeps Claude's file tools inside the checkout, whatever the settings of the person running this.
+CLAUDE_SETTINGS = {"permissions": {"blockReadsOutsideWorkingDirectories": True, "blockWritesOutsideWorkingDirectories": True}}
+CLAUDE_MIN_VERSION = (2, 1, 257)  # the first with those settings
 DIFF_LIMIT = 80_000  # characters of diff handed to the verifier
+
+
+# Environment variables that look like a secret. The code being built has not been reviewed
+# yet, so it and its tests do not get them.
+SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|AUTH(?!OR)", re.I)
+BRANCH_NAME = re.compile(r"spec/[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def safe_env(keep: list[str], for_agent: bool = False) -> dict:
+    """This process's environment without the secrets. `keep` names the ones to pass on
+    anyway. An agent also keeps what it needs to sign in to its own model provider."""
+    prefixes: tuple[str, ...] = ()
+    if for_agent:
+        prefixes = ("ANTHROPIC_", "CLAUDE_")
+        for switch, names in (("CLAUDE_CODE_USE_BEDROCK", ("AWS_",)), ("CLAUDE_CODE_USE_VERTEX", ("GOOGLE_", "CLOUDSDK_")), ("CLAUDE_CODE_USE_FOUNDRY", ("AZURE_",))):
+            if os.environ.get(switch):
+                prefixes += names
+    return {k: v for k, v in os.environ.items() if k in keep or not SECRET_NAME.search(k) or (prefixes and k.startswith(prefixes))}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect would carry the API key to wherever it points."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_http = urllib.request.build_opener(_NoRedirect)
 
 
 class Api:
@@ -79,7 +123,7 @@ class Api:
             headers={"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with _http.open(req, timeout=60) as r:
                 return json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
             raise RuntimeError(f"Cognivio answered {e.code}: {e.read().decode(errors='replace')[:300]}") from e
@@ -88,7 +132,7 @@ class Api:
     def get(self, path: str) -> dict:
         req = urllib.request.Request(self.base + path, headers={"Authorization": f"Bearer {self.key}"})
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with _http.open(req, timeout=30) as r:
                 return json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
             raise RuntimeError(f"Cognivio answered {e.code}: {e.read().decode(errors='replace')[:300]}") from e
@@ -99,7 +143,9 @@ class Stop(Exception):
 
 
 def git(repo: str, *args: str, check: bool = True) -> str:
-    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    # No hooks: a branch can bring its own (husky and the like), and these commands run with
+    # this machine's full environment.
+    r = subprocess.run(["git", "-C", repo, "-c", "core.hooksPath=/dev/null", *args], capture_output=True, text=True)
     if check and r.returncode != 0:
         raise Stop(f"git {' '.join(args)} failed: {r.stderr.strip()[:400]}")
     return r.stdout.strip()
@@ -225,6 +271,15 @@ def start_point(repo: str, args: argparse.Namespace) -> tuple[str, str]:
     return base, f"origin/{base}"
 
 
+def branch_of(order: dict) -> str:
+    """The branch to work on. It comes from the server and goes into git commands, so
+    anything but a plain spec/<name> is refused."""
+    branch = str(order.get("branch") or "")
+    if not BRANCH_NAME.fullmatch(branch) or ".." in branch or branch.endswith((".", ".lock")):
+        raise Stop(f"Refused the branch name {branch!r}: it must be spec/<name>.")
+    return branch
+
+
 def plan_phase(repo: str, wt: str, order: dict, args: argparse.Namespace, env: dict) -> dict:
     _, start = start_point(repo, args)
     git(repo, "worktree", "add", "--quiet", "--detach", wt, start)
@@ -237,7 +292,7 @@ def plan_phase(repo: str, wt: str, order: dict, args: argparse.Namespace, env: d
 
 
 def build_phase(repo: str, wt: str, order: dict, args: argparse.Namespace, env: dict) -> dict:
-    branch = order["branch"]
+    branch = branch_of(order)
     _, start = start_point(repo, args)
     git(repo, "worktree", "add", "--quiet", "-B", branch, wt, start)
     output = tail(run_agent(args.agent_cmd, wt, order["prompt"], args.timeout, env))
@@ -256,7 +311,7 @@ def run_tests(wt: str, args: argparse.Namespace) -> tuple[dict | None, list[dict
     if not args.test_cmd:
         return None, []
     try:
-        r = subprocess.run(args.test_cmd, shell=True, cwd=wt, capture_output=True, text=True, timeout=args.timeout * 60)
+        r = subprocess.run(args.test_cmd, shell=True, cwd=wt, capture_output=True, text=True, timeout=args.timeout * 60, env=safe_env(args.keep_env))
         passed, output = r.returncode == 0, tail((r.stdout or "") + (r.stderr or ""), 3000)
     except subprocess.TimeoutExpired:
         passed, output = False, f"The tests did not finish within {args.timeout} minutes."
@@ -293,10 +348,10 @@ def open_pull_request(wt: str, branch: str, base: str, order: dict, report: dict
 
 
 def verify_phase(repo: str, wt: str, order: dict, args: argparse.Namespace, env: dict) -> dict:
-    branch = order["branch"]
+    branch = branch_of(order)
     base, start = start_point(repo, args)
     if not args.no_push:
-        git(repo, "fetch", "--quiet", "origin", branch)
+        git(repo, "fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
     git(repo, "worktree", "add", "--quiet", "--detach", wt, branch if args.no_push else f"origin/{branch}")
     files = [f for f in git(wt, "diff", "--name-only", f"{start}...HEAD").splitlines() if f]
     diff = git(wt, "diff", f"{start}...HEAD")
@@ -334,7 +389,7 @@ def work(repo: str, order: dict, args: argparse.Namespace) -> dict:
     """Run one work order and return the report for Cognivio."""
     wt = tempfile.mkdtemp(prefix=f"cognivio-{order['phase']}-")
     os.rmdir(wt)  # git worktree wants to create it
-    env = {**os.environ, "COGNIVIO_CHANGE": order["change"], "COGNIVIO_TEAM": order["teamId"], "COGNIVIO_PHASE": order["phase"]}
+    env = {**safe_env(args.keep_env, for_agent=True), "COGNIVIO_CHANGE": order["change"], "COGNIVIO_TEAM": order["teamId"], "COGNIVIO_PHASE": order["phase"]}
     try:
         return {"outcome": "ok", **PHASES[order["phase"]](repo, wt, order, args, env)}
     except Stop as e:
@@ -360,7 +415,8 @@ def claude_preset(args: argparse.Namespace, key: str, workdir: str) -> None:
                                                   "headers": {"Authorization": f"Bearer {key}"}}}}, f)
     mcp = f"--strict-mcp-config --mcp-config {shlex.quote(cfg)}"
     quote = lambda tools: " ".join(shlex.quote(t) for t in tools)  # noqa: E731
-    readonly = f"claude -p {mcp} --disallowedTools Edit Write NotebookEdit Bash --allowedTools {quote(READ_TOOLS)}"
+    limits = f"--settings {shlex.quote(json.dumps(CLAUDE_SETTINGS))}"
+    readonly = f"claude -p {mcp} {limits} --tools Read,Grep,Glob --allowedTools {quote(READ_TOOLS)}"
     build_tools = list(BUILD_TOOLS) + list(args.allow or [])
     if args.test_cmd:
         build_tools.append(f"Bash({args.test_cmd.strip()}:*)")
@@ -368,8 +424,10 @@ def claude_preset(args: argparse.Namespace, key: str, workdir: str) -> None:
         if first != args.test_cmd.strip():
             build_tools.append(f"Bash({first}:*)")
     args.plan_cmd = args.plan_cmd or readonly
-    args.verify_cmd = args.verify_cmd or args.plan_cmd
-    args.agent_cmd = args.agent_cmd or f"claude -p {mcp} --permission-mode acceptEdits --allowedTools {quote(build_tools)}"
+    # The verifier reads a branch nobody has reviewed: that branch's own Claude settings
+    # (hooks above all) are not loaded.
+    args.verify_cmd = args.verify_cmd or (args.plan_cmd if args.plan_cmd != readonly else readonly.replace("claude -p", "claude -p --setting-sources user", 1))
+    args.agent_cmd = args.agent_cmd or f"claude -p {mcp} {limits} --permission-mode acceptEdits --allowedTools {quote(build_tools)}"
 
 
 def check_setup(api: Api, args: argparse.Namespace, repo: str) -> bool:
@@ -417,6 +475,17 @@ def check_setup(api: Api, args: argparse.Namespace, repo: str) -> bool:
         exe = shlex.split(cmd)[0]
         line(bool(shutil.which(exe)) or os.path.isfile(exe), f"The {label} agent command is installed ({exe})",
              "Install Claude Code and sign in (https://claude.com/claude-code), or give your own command.")
+    if any(shlex.split(c)[0] == "claude" for c in (args.plan_cmd, args.agent_cmd, args.verify_cmd)) and shutil.which("claude"):
+        try:
+            shown = subprocess.run(["claude", "--version"], capture_output=True, text=True, timeout=30).stdout
+        except subprocess.TimeoutExpired:
+            shown = ""
+        found = re.search(r"(\d+)\.(\d+)\.(\d+)", shown)
+        need = ".".join(map(str, CLAUDE_MIN_VERSION))
+        line(bool(found) and tuple(map(int, found.groups())) >= CLAUDE_MIN_VERSION,
+             f"Claude Code is version {need} or newer, which can keep agents inside the checkout", "Run: claude update")
+    if args.url.startswith("http://") and not re.match(r"http://(localhost|127\.0\.0\.1)(:|/|$)", args.url):
+        line(None, "--url is not https: the API key travels unencrypted")
     line(True if args.test_cmd else None, f"Tests will run with: {args.test_cmd}" if args.test_cmd
          else "No --test-cmd: builds will not be tested before review. Add --test-cmd \"<your test command>\".")
     print("The setup is ready." if ok else "Fix the lines marked FAIL, then run --check again.", flush=True)
@@ -434,6 +503,8 @@ def main() -> int:
     p.add_argument("--plan-cmd", default=os.environ.get("COGNIVIO_PLAN_CMD"))
     p.add_argument("--verify-cmd", default=os.environ.get("COGNIVIO_VERIFY_CMD"))
     p.add_argument("--allow", action="append", help="one more tool the build agent may use (Claude Code preset)")
+    p.add_argument("--keep-env", action="append", default=[], metavar="NAME",
+                   help="pass this environment variable to agents and tests although its name looks like a secret")
     p.add_argument("--check", action="store_true", help="test the setup and exit")
     p.add_argument("--test-cmd", default=os.environ.get("COGNIVIO_TEST_CMD"))
     p.add_argument("--junit-xml", default=None)

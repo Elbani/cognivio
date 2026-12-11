@@ -35,6 +35,7 @@ from app.api.deps import Db, TeamCtx
 from app.models.enums import ApiScope
 from app.specs import ci, service, workflow
 from app.specs import gate
+from app.specs.fingerprint import spec_hash
 from app.specs.gate import spec_on_agent, spec_on_human
 from app.specs.models import ChangeStatus, TestResultIn, VerificationIn, VerificationRef, VerificationResult, Verdict
 
@@ -119,6 +120,24 @@ async def _change(db, team_id: str, name: str) -> dict:
     return c
 
 
+def branch_for(name: str) -> str:
+    """The branch of a change. Always worked out here, never taken from a report: it ends
+    up in git commands on the runner's machine."""
+    return f"spec/{name}"
+
+
+async def _answered(db, team_id: str, name: str) -> list[dict]:
+    return [
+        {"question": q.get("question"), "answer": q.get("answer"), "requirementKey": q.get("requirementKey")}
+        async for q in db.spec_questions.find({"teamId": team_id, "changeName": name, "status": "answered"})
+    ]
+
+
+def _build_hash(c: dict, answered: list[dict]) -> str:
+    """Everything the building agent is told, as one fingerprint."""
+    return spec_hash(c, [t.get("text") or "" for t in service._tasks_out(c)], answered)
+
+
 async def _open_questions(db, team_id: str, name: str) -> int:
     return await db.spec_questions.count_documents({"teamId": team_id, "changeName": name, "status": "open"})
 
@@ -151,12 +170,19 @@ async def queue_build(name: str, ctx: TeamCtx, db: Db, payload: BuildRequest | N
                 status_code=409,
                 detail=f"Answer the {waiting} open question(s) on this change first, so the agent does not have to guess.",
             )
+        if old.get("plan") and old["plan"].get("specHash") != spec_hash(c):
+            raise HTTPException(
+                status_code=409,
+                detail="The spec changed after this plan was made. Ask for a new plan, so what gets built is what you approve.",
+            )
     now = datetime.now(timezone.utc)
     build = {
         "state": QUEUED, "phase": phase, "requestedBy": ctx.user_id, "requestedAt": now,
         "attempt": int(old.get("attempt") or 0) + 1,
         # A plan survives into the build it was approved for. Planning again replaces it.
         **({"plan": old["plan"]} if phase == BUILD and old.get("plan") else {}),
+        # The text this build was approved for. The claim checks it again.
+        **({"approvedHash": _build_hash(c, await _answered(db, ctx.team_id, name))} if phase == BUILD else {}),
     }
     c = await db.changes.find_one_and_update(
         {"_id": c["_id"]}, {"$set": {"build": build, "updatedAt": now}}, return_document=ReturnDocument.AFTER
@@ -321,16 +347,13 @@ async def work_order(db, c: dict) -> dict:
     team_id, name = c["teamId"], c["name"]
     build = c.get("build") or {}
     phase = build.get("phase") or BUILD
-    answered = [
-        {"question": q.get("question"), "answer": q.get("answer"), "requirementKey": q.get("requirementKey")}
-        async for q in db.spec_questions.find({"teamId": team_id, "changeName": name, "status": "answered"})
-    ]
+    answered = await _answered(db, team_id, name)
     requirements = [
         {k: d.get(k) for k in ("key", "delta", "title", "statement", "criteria", "nonGoals") if d.get(k) not in (None, [], "")}
         for d in c.get("deltas", [])
     ]
     tasks = [{"id": t.get("id"), "text": t.get("text"), "done": bool(t.get("done"))} for t in service._tasks_out(c)]
-    branch = build.get("branch") or f"spec/{name}"
+    branch = branch_for(name)
     spec = _spec_lines(c, requirements, answered)
     prompt = {PLAN: _plan_prompt(c, spec), VERIFY: _verify_prompt(c, spec)}.get(phase) or _build_prompt(c, spec, tasks, branch)
     return {
@@ -345,6 +368,8 @@ async def work_order(db, c: dict) -> dict:
         "answers": answered,
         "branch": branch,
         "prompt": prompt,
+        # Fingerprint of the text in this order, taken from the same read as the prompt.
+        "specHash": _build_hash(c, answered) if phase == BUILD else spec_hash(c),
     }
 
 
@@ -366,6 +391,15 @@ async def claim_build(team_id: str, ctx: AgentCtx, db: Db, payload: ClaimIn | No
         "seenAt": now, "keyName": ctx.key.get("name"),
         "noPush": bool(about.get("noPush")), "tests": bool(about.get("tests")), "once": bool(about.get("once")),
     }}})
+    while True:
+        order = await _claim_one(db, ctx, team_id, now)
+        if order != {}:
+            return {"build": order}
+
+
+async def _claim_one(db, ctx: AgentContext, team_id: str, now: datetime) -> dict | None:
+    """Claim one change: its work order, None when nothing waits, or {} when the claimed
+    change turned out not to be buildable and the next one should be tried."""
     run_id = str(ObjectId())
     c = await db.changes.find_one_and_update(
         {
@@ -381,29 +415,42 @@ async def claim_build(team_id: str, ctx: AgentCtx, db: Db, payload: ClaimIn | No
         return_document=ReturnDocument.AFTER,
     )
     if c is None:
-        return {"build": None}
+        return None
+    order = await work_order(db, c)
+    if c["build"].get("phase") == BUILD and c["build"].get("approvedHash") != order["specHash"]:
+        # Someone rewrote the change between the approval and now. Nobody approved this text.
+        await db.changes.update_one(
+            {"_id": c["_id"], "build.runId": run_id},
+            {"$set": {"build.state": FAILED, "build.finishedAt": now,
+                      "build.message": "The spec changed after the build was approved, so it was not built. Ask for a new plan."}},
+        )
+        return {}
+    await db.changes.update_one({"_id": c["_id"], "build.runId": run_id}, {"$set": {"build.specHash": order["specHash"]}})
     if c["build"].get("phase") != PLAN and c.get("status") == ChangeStatus.proposed.value:
         # Work has started. Planning alone leaves the change as proposed.
         await db.changes.update_one({"_id": c["_id"]}, {"$set": {"status": ChangeStatus.in_progress.value}})
     await _audit(db, ctx, "build.claim", teamId=team_id, change=c["name"], runId=run_id, phase=c["build"].get("phase"))
-    return {"build": {"runId": run_id, **(await work_order(db, c))}}
+    return {"runId": run_id, **order}
 
 
 async def _record_verify(db, ctx: AgentContext, c: dict, payload: BuildReport) -> dict:
     """Store what the verify phase found: the verifier's verdicts and the test results as
     evidence, and a summary on the build of what is still unproven."""
     team_id = c["teamId"]
-    ref = VerificationRef(pr=payload.prUrl, commit=payload.commit, branch=payload.branch or (c.get("build") or {}).get("branch"))
+    ref = VerificationRef(pr=payload.prUrl, commit=payload.commit, branch=branch_for(c["name"]))
     summary: dict = {"at": datetime.now(timezone.utc), "by": ctx.key.get("name"), "counts": {}}
     if payload.verifyError:
         summary["error"] = payload.verifyError
-    if payload.verdicts:
+    # Only this change's requirements: a check of one change says nothing about another.
+    keys = {d.get("key") for d in c.get("deltas", [])}
+    verdicts = [v for v in payload.verdicts if v.key in keys]
+    if verdicts:
         results = [
             VerificationResult(
                 key=v.key, verdict=v.verdict, criterion=v.criterion, files=v.files,
                 evidence=((v.evidence or "") + (f" Test: {v.test}" if v.test else "")).strip() or None,
             )
-            for v in payload.verdicts
+            for v in verdicts
         ]
         out = await service.record_verification(
             db, ctx.org_id, team_id, VerificationIn(ref=ref, results=results, changedFiles=payload.changedFiles),
@@ -412,7 +459,7 @@ async def _record_verify(db, ctx: AgentContext, c: dict, payload: BuildReport) -
         summary["counts"] = out["counts"]
         # A test the verifier named for a satisfied criterion becomes a cited test of the
         # requirement, so later CI runs are matched to it without anyone typing it in.
-        for v in payload.verdicts:
+        for v in verdicts:
             if v.test and v.verdict == Verdict.satisfied:
                 await db.requirements.update_one({"teamId": team_id, "key": v.key}, {"$addToSet": {"citedTests": v.test}})
     # What the verifier did not prove: criteria it never mentioned, and ones it accepted
@@ -463,9 +510,10 @@ async def report_build(team_id: str, name: str, payload: BuildReport, ctx: Agent
         asked = [{"question": q, "changeName": name} for q in payload.questions if q.strip()]
         # A new plan replaces the last one's unanswered questions. Two plans word the same
         # doubt differently, so keeping both would leave a person answering it twice.
+        # ask_questions opens a question again when the new plan words it the same way.
         await db.spec_questions.update_many(
             {"teamId": team_id, "changeName": name, "status": "open", "fromPlan": True},
-            {"$set": {"status": "dismissed", "answer": "Replaced by a newer plan.", "answeredAt": now}},
+            {"$set": {"status": "dismissed", "answer": "Replaced by a newer plan.", "answeredAt": now, "replacedByPlan": True}},
         )
         if asked:
             rows = await workflow.ask_questions(db, ctx.org_id, team_id, asked, actor=ctx.key.get("name") or "agent")
@@ -473,11 +521,12 @@ async def report_build(team_id: str, name: str, payload: BuildReport, ctx: Agent
                 {"_id": {"$in": [r["_id"] for r in rows]}, "status": "open"}, {"$set": {"fromPlan": True}}
             )
         update["build.state"] = PLANNED
-        update["build.plan"] = {"text": (payload.plan or "").strip(), "at": now, "by": ctx.key.get("name"), "questions": len(asked)}
+        update["build.plan"] = {"text": (payload.plan or "").strip(), "at": now, "by": ctx.key.get("name"), "questions": len(asked),
+                                "specHash": c["build"].get("specHash")}
     elif phase == BUILD:
         # The build is not done until someone else has checked it: queue the verification.
         update.update({"build.state": QUEUED, "build.phase": VERIFY, "build.requestedAt": now,
-                       "build.branch": payload.branch, "build.commit": payload.commit, "build.builtBy": ctx.key.get("name")})
+                       "build.branch": branch_for(name), "build.commit": payload.commit, "build.builtBy": ctx.key.get("name")})
     else:
         update["build.verify"] = await _record_verify(db, ctx, c, payload)
         if payload.tests is not None:

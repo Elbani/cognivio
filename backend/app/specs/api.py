@@ -24,6 +24,7 @@ from app.specs import ci, collab, drafting, export, guide, history, hooks, learn
 from app.specs.lint import lint_requirements
 from app.specs.models import (
     ChangeProposeIn,
+    ChangeStatus,
     ChangeUpdate,
     DraftApplyIn,
     DraftIn,
@@ -214,6 +215,9 @@ async def update_change(name: str, payload: ChangeUpdate, ctx: TeamCtx, db: Db) 
     if c is None:
         raise HTTPException(status_code=404, detail="Change not found")
     update = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    if update.get("status") == ChangeStatus.merged and len(update) > 1:
+        # Otherwise the approvals checked would be for the old text, not the one being saved.
+        raise HTTPException(status_code=422, detail="Save the edit first, then mark the change as merged.")
     now = datetime.now(timezone.utc)
     if "deltas" in update:
         from app.utils import slugify as _slug

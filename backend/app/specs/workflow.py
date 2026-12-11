@@ -59,6 +59,7 @@ async def ask_questions(
     agent re-running analyze_change does not pile them up."""
     now = _now()
     out: list[dict] = []
+    new: list[dict] = []
     for it in items:
         text = " ".join(str(it.get("question") or "").split())
         if not text:
@@ -68,6 +69,11 @@ async def ask_questions(
             "teamId": team_id, "changeName": change_name, "questionNormalized": text.lower(),
         })
         if dup is not None:
+            if dup.get("status") == "dismissed" and dup.get("replacedByPlan"):
+                # No person dismissed it: a newer plan replaced it, and now it is asked again.
+                again = {"status": "open", "answer": None, "answeredAt": None, "replacedByPlan": False}
+                await db.spec_questions.update_one({"_id": dup["_id"]}, {"$set": again})
+                dup = {**dup, **again}
             out.append(dup)
             continue
         doc = {
@@ -86,10 +92,13 @@ async def ask_questions(
         }
         await db.spec_questions.insert_one(doc)
         out.append(doc)
+        new.append(doc)
+    if new:
+        # One message for the batch, however many questions an agent sends.
         from app.specs import notify
         from app.specs.hooks import schedule
 
-        schedule(notify.question(db, team_id, change_name, text))
+        schedule(notify.questions(db, team_id, new[0]["changeName"], [d["question"] for d in new]))
     return out
 
 

@@ -39,18 +39,35 @@ With no agent commands given, the runner builds them itself:
 - It writes a small MCP config so the agent can reach Cognivio, and only Cognivio. Without
   `--strict-mcp-config` the agent would also load the MCP servers of whoever runs the runner,
   and could write to the wrong Cognivio project.
-- The plan and verify agents may read: `Read`, `Grep`, `Glob` and the Cognivio read tools.
-  They are denied `Edit`, `Write` and `Bash`. Plan mode is not used, because it also blocks
-  the Cognivio tools.
+- The plan and verify agents have `Read`, `Grep` and `Glob`, plus the Cognivio read tools.
+  They have no tool that edits files or runs commands. Plan mode is not used, because it also
+  blocks the Cognivio tools.
+- Claude's file tools are kept inside the checkout. This needs Claude Code 2.1.257 or newer,
+  and `--check` tells you if yours is older.
 - The build agent may also run `git add`, `git commit`, `git status`, `git diff`, `git log`
-  and your `--test-cmd`.
+  and your `--test-cmd`. It cannot record verdicts, change the spec or delete docs in Cognivio.
 
 A headless agent cannot ask for permission. Anything not allowed is refused, and the agent
 carries on without it. If it needs another command, add `--allow 'Bash(npm run lint:*)'`.
 
+## What it protects, and what it does not
+
+- Agents and tests do not get environment variables whose names look like a secret (`TOKEN`,
+  `SECRET`, `PASSWORD`, `API_KEY` and so on), including the Cognivio key. If your tests need
+  one, pass it with `--keep-env NAME`.
+- The runner only works on branches called `spec/<name>`, and its own git commands run
+  without git hooks.
+- A build only starts on the text a person approved. If the spec changed since, the change is
+  marked failed and needs a new plan.
+
+Agents and tests still run as you, and a test is a program: it can read your files. Run this
+on a machine, in a container or under an account that has nothing on it you would mind the
+built code seeing.
+
 ## Another agent
 
-Pass `--agent-cmd`, `--plan-cmd` and `--verify-cmd` yourself. Each command gets its
+Pass `--agent-cmd`, `--plan-cmd` and `--verify-cmd` yourself. Restricting what they may read
+and run is then up to you, and an API key they need must be passed with `--keep-env`. Each command gets its
 instructions on standard input and must print its answer. Point `--verify-cmd` at a different
 model than `--agent-cmd` if you can: the less the verifier shares with the author, the more
 its verdict is worth.

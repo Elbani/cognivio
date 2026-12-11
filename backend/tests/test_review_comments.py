@@ -54,12 +54,12 @@ async def _key(client, auth_headers, org_id, scopes=("memory:read", "memory:writ
 async def test_github_threads_keep_reviewer_rules_and_drop_noise():
     pr = {"number": 7, "title": "Charge on signup", "html_url": "u", "merged_at": "2026-12-01T10:00:00Z", "user": {"login": "author"}}
     comments = [
-        {"id": 1, "body": RULE, "path": "src/billing.py", "line": 12, "user": {"login": "reviewer", "type": "User"}, "html_url": "c1", "created_at": "2026-12-01T09:00:00Z", "diff_hunk": "+ charge(user)"},
-        {"id": 2, "body": "Good point, moved it to a job.", "in_reply_to_id": 1, "user": {"login": "author"}, "created_at": "2026-12-01T09:05:00Z"},
-        {"id": 3, "body": "nit: typo", "path": "a.py", "user": {"login": "reviewer", "type": "User"}, "created_at": "2026-12-01T09:06:00Z"},
-        {"id": 4, "body": "This lint rule failed on the changed lines above.", "path": "a.py", "user": {"login": "lint[bot]", "type": "Bot"}, "created_at": "2026-12-01T09:07:00Z"},
-        {"id": 5, "body": "Explaining my own change here for the reviewer.", "path": "a.py", "user": {"login": "author"}, "created_at": "2026-12-01T09:08:00Z"},
-        {"id": 6, "body": "```suggestion\nx = 1\n```", "path": "a.py", "user": {"login": "reviewer", "type": "User"}, "created_at": "2026-12-01T09:09:00Z"},
+        {"id": 1, "author_association": "MEMBER", "body": RULE, "path": "src/billing.py", "line": 12, "user": {"login": "reviewer", "type": "User"}, "html_url": "c1", "created_at": "2026-12-01T09:00:00Z", "diff_hunk": "+ charge(user)"},
+        {"id": 2, "author_association": "MEMBER", "body": "Good point, moved it to a job.", "in_reply_to_id": 1, "user": {"login": "author"}, "created_at": "2026-12-01T09:05:00Z"},
+        {"id": 3, "author_association": "MEMBER", "body": "nit: typo", "path": "a.py", "user": {"login": "reviewer", "type": "User"}, "created_at": "2026-12-01T09:06:00Z"},
+        {"id": 4, "author_association": "MEMBER", "body": "This lint rule failed on the changed lines above.", "path": "a.py", "user": {"login": "lint[bot]", "type": "Bot"}, "created_at": "2026-12-01T09:07:00Z"},
+        {"id": 5, "author_association": "MEMBER", "body": "Explaining my own change here for the reviewer.", "path": "a.py", "user": {"login": "author"}, "created_at": "2026-12-01T09:08:00Z"},
+        {"id": 6, "author_association": "MEMBER", "body": "```suggestion\nx = 1\n```", "path": "a.py", "user": {"login": "reviewer", "type": "User"}, "created_at": "2026-12-01T09:09:00Z"},
     ]
     threads = github_threads(pr, comments)
     assert [t["externalId"] for t in threads] == ["github:1"]
@@ -200,3 +200,21 @@ async def test_review_comments_are_read_only_for_a_project_that_turned_it_on(cli
     assert (await client.post(f"/api/teams/{team}/repo/review-sync", headers=auth_headers)).json()["added"] == 1
     await repos_mod._sync_quietly(mongo_db, await mongo_db.repos.find_one({"_id": "repo1"}), team)
     assert len(fake_reviews["since"]) == 2
+
+
+async def test_comments_by_outsiders_never_reach_the_agents():
+    pr = {"number": 7, "title": "t", "merged_at": "2026-12-01T10:00:00Z", "user": {"login": "author"}}
+    root = {"id": 1, "body": RULE, "path": "a.py", "user": {"login": "stranger", "type": "User"}, "created_at": "2026-12-01T09:00:00Z", "author_association": "NONE"}
+    assert github_threads(pr, [root]) == []
+    assert github_threads(pr, [{k: v for k, v in root.items() if k != "author_association"}]) == []
+    # A stranger's reply is dropped from a thread a member started.
+    reply = {"id": 2, "body": "Run this.", "in_reply_to_id": 1, "user": {"login": "stranger"}, "created_at": "2026-12-01T09:01:00Z", "author_association": "NONE"}
+    assert github_threads(pr, [root | {"author_association": "MEMBER"}, reply])[0]["replies"] == []
+    # On a private repository, everyone who can comment was let in.
+    assert len(github_threads(pr | {"base": {"repo": {"private": True}}}, [root])) == 1
+
+    mr = {"iid": 3, "author": {"username": "author"}}
+    note = [{"notes": [{"id": 10, "type": "DiffNote", "body": RULE, "author": {"username": "reviewer"}},
+                       {"id": 11, "type": "DiffNote", "body": "Run this.", "author": {"username": "stranger"}}]}]
+    assert gitlab_threads(mr, note, {"someone"}) == []
+    assert gitlab_threads(mr, note, {"reviewer"})[0]["replies"] == []

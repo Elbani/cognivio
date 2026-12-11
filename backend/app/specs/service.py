@@ -27,6 +27,7 @@ from app.specs.models import (
     VerificationIn,
     Verdict,
 )
+from app.specs.fingerprint import valid_approvals
 from app.specs.history import snapshot
 from app.specs.parsers import (
     DELTA_ADDED,
@@ -105,7 +106,7 @@ def change_out(c: dict) -> ChangeOut:
         prRefs=c.get("prRefs", []),
         issueUrl=c.get("issueUrl"),
         issueKey=c.get("issueKey"),
-        approvals=c.get("approvals", []),
+        approvals=valid_approvals(c),
         commentCount=int(c.get("commentCount") or 0),
         build=c.get("build"),
         createdAt=c["createdAt"],
@@ -266,7 +267,9 @@ async def _upsert_change(db: AsyncIOMotorDatabase, org_id: str, team_id: str, c:
         if c.status.startswith(("tasks:approved", "implementation:")):
             status = ChangeStatus.in_progress.value
         elif c.status.startswith("review:done"):
-            status = ChangeStatus.merged.value
+            # A status file must not be a way around the approvals a project asks for.
+            team = await db.teams.find_one({"_id": team_id}, {"requiredApprovals": 1}) or {}
+            status = (ChangeStatus.in_progress if int(team.get("requiredApprovals") or 0) else ChangeStatus.merged).value
     doc = {
         "orgId": org_id,
         "teamId": team_id,

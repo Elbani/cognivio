@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from app.api.deps import Db, OrgCtx, TeamCtx, ensure_role
+from app.core.config import is_platform_admin
 from app.core.security import encrypt_secret
 from app.models.enums import Role
 from app.core.security import decrypt_secret
@@ -67,6 +68,10 @@ async def get_github_links(ctx: TeamCtx, db: Db) -> dict:
 async def put_github_link(payload: GitHubLinkIn, ctx: TeamCtx, db: Db) -> dict:
     """Link (or update) one repository. A team may link several."""
     ensure_role(ctx.role, Role.admin)
+    # The app's token reaches every installation, and nothing here proves that the caller
+    # owns the one they typed. Until that is checked, only the platform's admins may link.
+    if not is_platform_admin(ctx.user.get("email")):
+        raise HTTPException(status_code=403, detail="Only an administrator of this Cognivio server can link a GitHub App installation.")
     if not github_app.app_configured():
         raise HTTPException(status_code=400, detail="The GitHub App is not configured on this server (GITHUB_APP_ID / GITHUB_APP_PRIVATE_KEY).")
     try:
@@ -327,13 +332,14 @@ async def gitlab_webhook(request: Request, db: Db) -> dict:
     if payload.get("object_kind") != "merge_request":
         return {"ok": True, "ignored": payload.get("object_kind")}
     project = ((payload.get("project") or {}).get("path_with_namespace") or "").lower()
-    link = await gitlab_app.team_for_project(db, project)
-    if link is None:
+    links = await gitlab_app.links_for_project(db, project)
+    if not links:
         return {"ok": True, "ignored": "no team linked"}
     import hmac
 
-    token = request.headers.get("x-gitlab-token") or ""
-    if not hmac.compare_digest(token, decrypt_secret(link["webhookSecret"])):
+    token = (request.headers.get("x-gitlab-token") or "").encode()
+    link = next((l for l in links if hmac.compare_digest(token, decrypt_secret(l["webhookSecret"]).encode())), None)
+    if link is None:
         raise HTTPException(status_code=401, detail="Bad token")
     attrs = payload.get("object_attributes") or {}
     if attrs.get("action") not in ("open", "reopen", "update"):

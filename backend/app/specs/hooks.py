@@ -15,8 +15,10 @@ import logging
 from datetime import datetime, timezone
 
 import httpx
+from fastapi import HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from app.api import repos as repos_api
 from app.core.security import decrypt_secret
 from app.specs import github_app, gitlab_app
 from app.specs.workflow import list_reconciliations
@@ -94,9 +96,11 @@ async def notify_tracker(db: AsyncIOMotorDatabase, team_id: str, event: str, pay
         sig = hmac.new(decrypt_secret(cfg["secret"]).encode(), body, hashlib.sha256).hexdigest()
         headers["X-Cognivio-Signature"] = f"sha256={sig}"
     try:
+        # Checked again here: the name may resolve elsewhere than when it was saved.
+        await repos_api.ensure_public_url(url)
         async with httpx.AsyncClient(timeout=10.0) as c:
             r = await c.post(url, content=body, headers=headers)
         if r.status_code >= 400:
             logger.warning("tracker webhook %s returned %s", url, r.status_code)
-    except httpx.HTTPError as e:
+    except (httpx.HTTPError, HTTPException) as e:
         logger.warning("tracker webhook %s failed: %s", url, e)

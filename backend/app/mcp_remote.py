@@ -14,6 +14,7 @@ diffs the user's working tree.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 from contextvars import ContextVar
 
@@ -49,7 +50,7 @@ from app.api.review_comments import (
     agent_settle_review_comment as _review_settle,
 )
 from app.db.database import get_db
-from app.specs.gate import any_spec_project
+from app.specs.gate import any_spec_project, spec_on_agent
 from app.models.enums import MemoryType
 from app.specs.agent_api import (
     QuestionIn,
@@ -124,6 +125,18 @@ def _dump(result: object) -> object:
     if isinstance(result, list):
         return [r.model_dump(mode="json") if isinstance(r, BaseModel) else r for r in result]
     return result
+
+
+def _spec_tool(fn):
+    """Register a spec tool that is refused for a project with the switch off. These tools
+    call the route functions directly, so the routes' own check does not run. All of them
+    take `team_id` first."""
+    @functools.wraps(fn)
+    async def checked(team_id: str, *args, **kwargs):
+        await spec_on_agent(team_id, _ctx(), get_db())
+        return await fn(team_id, *args, **kwargs)
+
+    return mcp.tool()(checked)
 
 
 # --- Tools (same surface as the stdio connector; check_drift here is server-side) ---
@@ -319,7 +332,7 @@ async def seed_plan(team_id: str) -> object:
 # --- Spec layer (app/specs): requirements, changes, verification ---
 
 
-@mcp.tool()
+@_spec_tool
 async def import_specs(team_id: str, files: list[dict], source: str | None = None) -> object:
     """Import the repo's spec files into the requirement store (requires spec:write).
     `files` is a list of {path, content} read from the repo: OpenSpec (openspec/specs/*/spec.md
@@ -331,7 +344,7 @@ async def import_specs(team_id: str, files: list[dict], source: str | None = Non
     return _dump(await _spec_import(team_id=team_id, payload=payload, ctx=_ctx(), db=get_db()))
 
 
-@mcp.tool()
+@_spec_tool
 async def list_requirements(
     team_id: str, query: str | None = None, status: str | None = None,
     group: str | None = None, verdict: str | None = None, limit: int = 50,
@@ -345,14 +358,14 @@ async def list_requirements(
     ))
 
 
-@mcp.tool()
+@_spec_tool
 async def get_requirement(team_id: str, key: str) -> object:
     """One requirement in full: statement, acceptance criteria, scenarios, cited files, and
     its recent verification evidence."""
     return _dump(await _spec_get(team_id=team_id, key=key, ctx=_ctx(), db=get_db()))
 
 
-@mcp.tool()
+@_spec_tool
 async def verify_plan(
     team_id: str, changed_files: list[str], description: str = "", change_name: str | None = None,
 ) -> object:
@@ -367,7 +380,7 @@ async def verify_plan(
     ))
 
 
-@mcp.tool()
+@_spec_tool
 async def record_verification(
     team_id: str, results: list[dict], changed_files: list[str] | None = None,
     pr: str | None = None, commit: str | None = None, branch: str | None = None,
@@ -385,21 +398,21 @@ async def record_verification(
     return _dump(await _spec_record(team_id=team_id, payload=payload, ctx=_ctx(), db=get_db()))
 
 
-@mcp.tool()
+@_spec_tool
 async def spec_coverage(team_id: str) -> object:
     """How much of the spec has been verified: requirement counts by status and last verdict,
     per-group coverage (least verified first), and change counts."""
     return _dump(await _spec_coverage(team_id=team_id, ctx=_ctx(), db=get_db()))
 
 
-@mcp.tool()
+@_spec_tool
 async def spec_report(team_id: str, days: int = 30) -> object:
     """The loop's health: verdicts per PR, flag accept rate (precision of contradictions),
     requirements changed, never verified, currently contradicted, changes merged, open work."""
     return _dump(await _spec_report(team_id=team_id, ctx=_ctx(), db=get_db(), days=days))
 
 
-@mcp.tool()
+@_spec_tool
 async def propose_change(
     team_id: str, name: str, title: str, summary: str = "",
     requirements: list[dict] | None = None, tasks: list[str] | None = None, design: str | None = None,
@@ -417,14 +430,14 @@ async def propose_change(
     return _dump(await _spec_propose(team_id=team_id, payload=payload, ctx=_ctx(), db=get_db()))
 
 
-@mcp.tool()
+@_spec_tool
 async def list_changes(team_id: str, status: str | None = None) -> object:
     """List proposed / in-progress / merged / archived changes with their requirement deltas,
     tasks, and linked PRs."""
     return _dump(await _spec_changes(team_id=team_id, ctx=_ctx(), db=get_db(), status_=status))
 
 
-@mcp.tool()
+@_spec_tool
 async def analyze_change(team_id: str, change_name: str) -> object:
     """CHALLENGE A CHANGE BEFORE WRITING CODE. Returns its requirement deltas, the baseline
     text they modify, deterministic lint findings (missing criteria, vague words, unresolved
@@ -433,7 +446,7 @@ async def analyze_change(team_id: str, change_name: str) -> object:
     return _dump(await _spec_analyze(team_id=team_id, name=change_name, ctx=_ctx(), db=get_db()))
 
 
-@mcp.tool()
+@_spec_tool
 async def ask_questions(team_id: str, questions: list[dict]) -> object:
     """Post clarifying questions for a human to answer (requires spec:write). Each item is
     {question, options?: [..], changeName?, requirementKey?}. Keep each to one decision with
@@ -443,13 +456,13 @@ async def ask_questions(team_id: str, questions: list[dict]) -> object:
     return _dump(await _spec_ask(team_id=team_id, payload=payload, ctx=_ctx(), db=get_db()))
 
 
-@mcp.tool()
+@_spec_tool
 async def list_questions(team_id: str, status: str | None = None, change_name: str | None = None) -> object:
     """Clarifying questions and their answers. status: open | answered | dismissed."""
     return _dump(await _spec_questions(team_id=team_id, ctx=_ctx(), db=get_db(), status_=status, change=change_name))
 
 
-@mcp.tool()
+@_spec_tool
 async def list_tasks(team_id: str, open_only: bool = True, kind: str | None = None) -> object:
     """Tasks across live changes, corrective ones first (a reviewer decided the spec is right
     and the code must change). kind: plan | corrective. Claim one with claim_task before
@@ -457,7 +470,7 @@ async def list_tasks(team_id: str, open_only: bool = True, kind: str | None = No
     return _dump(await _spec_tasks(team_id=team_id, ctx=_ctx(), db=get_db(), open=open_only, kind=kind))
 
 
-@mcp.tool()
+@_spec_tool
 async def add_task(team_id: str, change_name: str, text: str, requirement_keys: list[str] | None = None, kind: str = "plan") -> object:
     """Add a task to a change (requires spec:write). Cite the requirement keys it
     implements so completion can be checked against them."""
@@ -465,34 +478,34 @@ async def add_task(team_id: str, change_name: str, text: str, requirement_keys: 
     return _dump(await _spec_add_task(team_id=team_id, name=change_name, payload=payload, ctx=_ctx(), db=get_db()))
 
 
-@mcp.tool()
+@_spec_tool
 async def claim_task(team_id: str, change_name: str, task_id: str) -> object:
     """Claim a task before working on it (requires spec:write) so parallel agents do not
     collide. Refused with the holder's name if someone else holds it."""
     return _dump(await _spec_task_action(team_id=team_id, name=change_name, task_id=task_id, payload=TaskActionIn(action="claim"), ctx=_ctx(), db=get_db()))
 
 
-@mcp.tool()
+@_spec_tool
 async def complete_task(team_id: str, change_name: str, task_id: str, note: str | None = None) -> object:
     """Mark a task done (requires spec:write). Do this only after verify_plan and
     record_verification show its requirements satisfied. `note` is a one-line summary."""
     return _dump(await _spec_task_action(team_id=team_id, name=change_name, task_id=task_id, payload=TaskActionIn(action="complete", note=note), ctx=_ctx(), db=get_db()))
 
 
-@mcp.tool()
+@_spec_tool
 async def release_task(team_id: str, change_name: str, task_id: str, note: str | None = None) -> object:
     """Hand a claimed task back unfinished (requires spec:write), with a note on where it stands."""
     return _dump(await _spec_task_action(team_id=team_id, name=change_name, task_id=task_id, payload=TaskActionIn(action="release", note=note), ctx=_ctx(), db=get_db()))
 
 
-@mcp.tool()
+@_spec_tool
 async def open_reconciliations(team_id: str) -> object:
     """Contradictions awaiting a human decision (code is right, or spec is right). Read-only
     for agents: surface them to the user, never resolve them yourself."""
     return _dump(await _spec_recons(team_id=team_id, ctx=_ctx(), db=get_db(), status_="open"))
 
 
-@mcp.tool()
+@_spec_tool
 async def draft_change(team_id: str, description: str, group: str | None = None) -> object:
     """DRAFT A SPEC CHANGE FROM A DESCRIPTION. Returns the related existing requirements
     (modify them rather than duplicate), the writing rules, and the calls to make. You do the
@@ -501,7 +514,7 @@ async def draft_change(team_id: str, description: str, group: str | None = None)
     return _dump(await _spec_draft_plan(team_id=team_id, ctx=_ctx(), db=get_db(), description=description, group=group))
 
 
-@mcp.tool()
+@_spec_tool
 async def extract_requirements(team_id: str) -> object:
     """BOOTSTRAP A REPO THAT HAS NO SPECS. Returns the protocol for turning the README, docs,
     and tests into candidate requirements, and what already exists. Read the files, then
@@ -509,7 +522,7 @@ async def extract_requirements(team_id: str) -> object:
     return _dump(await _spec_extract_plan(team_id=team_id, ctx=_ctx(), db=get_db()))
 
 
-@mcp.tool()
+@_spec_tool
 async def export_specs(team_id: str, format: str = "openspec") -> object:
     """Get the live spec as files to write into the repo (OpenSpec layout by default, or
     'markdown'), so the repository stays the source of truth after edits made in the app.
@@ -517,7 +530,7 @@ async def export_specs(team_id: str, format: str = "openspec") -> object:
     return _dump(await _spec_export(team_id=team_id, ctx=_ctx(), db=get_db(), format=format))
 
 
-@mcp.tool()
+@_spec_tool
 async def record_test_results(
     team_id: str, results: list[dict], changed_files: list[str] | None = None,
     pr: str | None = None, commit: str | None = None, branch: str | None = None,
@@ -533,20 +546,20 @@ async def record_test_results(
     return _dump(await _spec_test_results(team_id=team_id, payload=payload, ctx=_ctx(), db=get_db()))
 
 
-@mcp.tool()
+@_spec_tool
 async def comment_on_change(team_id: str, change_name: str, body: str, requirement_key: str | None = None) -> object:
     """Leave a review comment on a change (requires spec:write): a concern, a finding from
     implementation, or a note for the reviewer. Optionally tied to one requirement key."""
     return _dump(await _spec_comment(team_id=team_id, name=change_name, payload=AgentCommentIn(body=body, requirementKey=requirement_key), ctx=_ctx(), db=get_db()))
 
 
-@mcp.tool()
+@_spec_tool
 async def list_comments(team_id: str, change_name: str) -> object:
     """The review thread on a change, oldest first."""
     return _dump(await _spec_comments(team_id=team_id, name=change_name, ctx=_ctx(), db=get_db()))
 
 
-@mcp.tool()
+@_spec_tool
 async def requirement_history(team_id: str, key: str) -> object:
     """Revisions of a requirement, newest first, each with a diff to the state that followed
     and the write that caused it (import, edit, merge, reconcile, remove)."""

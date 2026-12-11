@@ -14,8 +14,10 @@ from datetime import datetime, timezone
 from urllib.parse import quote
 
 import httpx
+from fastapi import HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from app.api import repos as repos_api
 from app.core.config import settings
 from app.core.security import decrypt_secret
 
@@ -48,6 +50,11 @@ def _project(link: dict) -> str:
 
 
 async def gitlab_request(method: str, url: str, token: str, json: dict | None = None) -> dict | list | None:
+    try:
+        # Checked on every call: the name may resolve elsewhere than when it was saved.
+        await repos_api.ensure_public_url(url)
+    except HTTPException as e:
+        raise GitLabError(str(e.detail)) from e
     async with httpx.AsyncClient(timeout=30.0) as c:
         try:
             r = await c.request(method, url, headers={"PRIVATE-TOKEN": token}, json=json)
@@ -68,8 +75,10 @@ async def link_for(db: AsyncIOMotorDatabase, team_id: str, project_path: str) ->
     return await db.gitlab_links.find_one({"teamId": team_id, "projectPath": project_path.lower()})
 
 
-async def team_for_project(db: AsyncIOMotorDatabase, project_path: str) -> dict | None:
-    return await db.gitlab_links.find_one({"projectPath": project_path.lower()})
+async def links_for_project(db: AsyncIOMotorDatabase, project_path: str) -> list[dict]:
+    """Every link to a project path. Several teams (or two GitLab hosts) can use the same
+    path, so the webhook's secret decides which link an event belongs to."""
+    return [l async for l in db.gitlab_links.find({"projectPath": project_path.lower()})]
 
 
 async def mr_head_sha(link: dict, iid: int) -> str | None:

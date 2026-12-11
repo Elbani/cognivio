@@ -696,13 +696,13 @@ export function NotificationsSection({ token, team, canManage, onTeamUpdated }: 
   }
   return (
     <section className="settings-card">
-      <header><h2>Notifications</h2><p>Where to hear about things that need a person. Slack via an incoming webhook, email via the platform's sender.</p></header>
+      <header><h2>Notifications</h2><p>Where to hear about things that need a person. Slack via an incoming webhook, or email to members of this organization.</p></header>
       <div className="settings-field">
         <label>Slack incoming webhook URL</label>
         <input className="ws-input" placeholder="https://hooks.slack.com/services/…" value={slack} disabled={!canManage || busy} onChange={(e) => setSlack(e.target.value)} />
       </div>
       <div className="settings-field">
-        <label>Email recipients (comma-separated)</label>
+        <label>Email recipients (members of this organization, comma-separated)</label>
         <input className="ws-input" placeholder="pm@example.com, lead@example.com" value={emails} disabled={!canManage || busy} onChange={(e) => setEmails(e.target.value)} />
       </div>
       <div className="settings-field">
